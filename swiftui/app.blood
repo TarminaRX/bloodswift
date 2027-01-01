@@ -30,8 +30,10 @@ pub fn run<S: std.Storable, M: Message + std.Portable + std.Storable + std.Clone
     move first: Option<M> = .None,
 ) needs { Sys, objc.BlockSys, objc.BlockRuntime } {
     let app = App.new<S, M>(move state, move first)
+    // From 0.0.30 on, Blood lets a block capture a number but not a type with parameters.
+    let raw = app.raw
     app.run(title, move Sys.turns() { op, arg =>
-        app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+        App<S, M> { raw }.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
     })
 }
 

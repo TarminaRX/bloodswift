@@ -85,6 +85,8 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - Nothing fallible (`?`) may run while a forked task is open.
 - A struct passed by value to Objective-C arrives garbled (`CGSize{260, 24}` as 260 x 0). Returned structs
   are fine.
+- From 0.0.30 on, a block can't capture a value whose type has parameters: capture its number. Apart from
+  that, this library built and passed its tests on 0.0.30 as it was on 2027-01-01.
 - zsh doesn't split `$list`; pass folders as an array.
 - A Mac app takes a bare argument for a file to open, and then shows no window.
 - SwiftUI skips a view that is `Equatable` and unchanged. `.equatable()` on top breaks `Spacer` inside.

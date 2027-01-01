@@ -100,10 +100,15 @@ need_blood() {
   have=$(blood --version 2>&1) || die "\`blood --version\` failed:" "$have"
   have=$(printf '%s\n' "$have" | awk 'NR == 1 { print $2 }')
   if [ "$have" != "$want" ]; then
-    # An installed toolchain is enough: the pin in workspace.blood switches to it.
+    # An installed toolchain is enough.
     blood toolchain list 2>/dev/null | grep -qwF "$want" ||
       die "This app needs Blood $want, and you have $have." "Run: blood toolchain install $want"
-    [ -z "${BLOOD_TOOLCHAIN:-}" ] || say "warning: BLOOD_TOOLCHAIN=$BLOOD_TOOLCHAIN overrides this app's Blood $want."
+    if [ -n "${BLOOD_TOOLCHAIN:-}" ]; then
+      say "warning: BLOOD_TOOLCHAIN=$BLOOD_TOOLCHAIN overrides this app's Blood $want."
+    else
+      # Blood 0.0.30 and later don't switch to an older pin by themselves.
+      export BLOOD_TOOLCHAIN="$want"
+    fi
   fi
   [ "$want" = "$tested" ] || say "warning: workspace.blood pins Blood $want; this bloodswift was tested with $tested."
 }
