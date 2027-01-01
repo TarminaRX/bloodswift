@@ -17,7 +17,7 @@ pub struct State {
     download: u64
 }
 
-@derive(swiftui.Message)
+@derive(swiftui.Message, Show)
 pub enum Msg {
     Method(u64)
     Url(str)

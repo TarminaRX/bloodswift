@@ -54,6 +54,18 @@ test "an older request can't overwrite a newer one" {
     assert ui.sees("new") && ui.state.picture == "/cache/picture-2"
 }
 
+// The tests above all passed while a slow reply could still land on top of a newer request.
+test "in no order of clicks and replies does an old answer show" {
+    app().prove(
+        [swiftui.testing.rule("a reply on screen answers what is being asked", { ui =>
+            ui.state.text.is_empty() || !ui.waiting().contains(ui.state.url)
+        })],
+        { s, ids => "${ids.place(s.send)} ${ids.place(s.download)} ${s.method} ${s.url} ${s.text} ${s.status}" },
+        // Downloads are numbered for ever, so this looks a few steps deep rather than everywhere.
+        .{ depth: .Some(5), words: [], bodies: ["x"] },
+    )
+}
+
 test "random users never leave two of anything in flight" {
     app().fuzz([swiftui.testing.rule("at most a send and a download in flight", { ui => ui.waiting().len() <= 2 })])
 }

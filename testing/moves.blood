@@ -2,6 +2,7 @@
 namespace swiftui.testing
 
 /// A reproducible stream of small random numbers.
+@derive(Copy)
 struct Dice { seed: u64, rolls: u64 }
 
 fn Dice.below(mut d: Dice, n: u64) -> u64 {

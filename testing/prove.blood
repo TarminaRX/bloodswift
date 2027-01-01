@@ -28,7 +28,7 @@ pub struct Limits {
 }
 
 /// What [[Ui.prove]] covered. `complete` unless a `depth` cut it short.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Checked { states: u64, edges: u64, depth: u64, complete: bool }
 
 pub enum Unproved {
