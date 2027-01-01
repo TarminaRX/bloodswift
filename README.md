@@ -201,7 +201,6 @@ phones. If a new Blood version needs more, the app will link and then fail to op
   one M5 core.
 - **A reply not saved to a file is held in memory**, whatever its size.
 - **Cancelling background work** hides its result but doesn't stop it.
-- **Each app exports one callback**, because Blood can't export generic functions.
 - **The keychain ties an item to the program that saved it.** Rebuilding an unsigned program can make
   macOS ask before it reads the item again.
 - **A bare `blood check` or `blood lint` fails** on Blood's own `objc` package. Name the folders instead:
