@@ -1,5 +1,62 @@
-/// Against servers on this machine that answer slowly, in pieces, or badly.
+/// The app's own logic with the testing kit, then against servers on this machine that answer slowly,
+/// in pieces, or badly.
 namespace live
+
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start("/nowhere"), update) }
+
+test "a download shows how far it is, and can be stopped" {
+    let ui = app()
+    ui.click("Download")
+    ui.progress("speed", 12_500_000, .Some(50_000_000))
+    assert ui.sees("12.5 MB of 50.0 MB") && ui.state.fraction == .Some(0.25)
+    ui.click("Download > Stop")
+    assert ui.sees("Stopped") && ui.waiting().is_empty() && ui.has("Download")
+    ui.click("Download > Download")
+    ui.reply("speed", "")
+    assert ui.sees("Saved") && ui.requests()[1].save_to == "/nowhere/download"
+}
+
+test "an event stream keeps its last few lines" {
+    let ui = app()
+    ui.click("Listen")
+    for n in 0..8 { ui.part("wikimedia", "data: {\"wiki\":\"en\",\"user\":\"ada\",\"title\":\"P$n\"}\n\n") }
+    assert ui.state.events.len() == 6 && ui.sees("en: ada changed P7") && !ui.mentions("P1")
+    ui.click("Event stream > Stop")
+    assert ui.waiting().is_empty()
+}
+
+test "a socket: sending waits until it is open, and stops when it is lost" {
+    let ui = app()
+    assert !ui.enabled("Send")
+    ui.click("Connect")
+    ui.type("Message", "hi")
+    assert !ui.enabled("Send")
+    ui.opened("echo")
+    ui.click("Send")
+    assert ui.sent("echo") == ["hi"] && ui.field("Message") == ""
+    ui.text("echo", "hi")
+    assert ui.sees("← hi")
+    ui.lost("echo", "Gone.")
+    assert !ui.enabled("Send") && ui.sees("Lost: Gone. Trying again within 1 s")
+    ui.opened("echo")
+    assert ui.enabled("Send")
+    ui.click("Disconnect")
+    assert ui.sees("Disconnected") && ui.waiting().is_empty()
+}
+
+test "random users never leave anything running that the app has forgotten" {
+    app().fuzz([
+        swiftui.testing.rule("each thing in flight belongs to a part that knows it", { ui =>
+            let busy: u64 = 0
+            for id in [ui.state.download, ui.state.stream, ui.state.socket] { if id != 0 { busy += 1 } }
+            ui.waiting().len() == busy
+        }),
+        swiftui.testing.rule("Send is on only while the socket is open", { ui => !ui.enabled("Send") || ui.state.socket != 0 }),
+        swiftui.testing.rule("the logs stay short", { ui => ui.state.events.len() <= 6 && ui.state.talk.len() <= 6 }),
+    ], .{ runs: 100 })
+}
 
 /// Notes what arrives, one line each, and plays the client's side of each test.
 priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {

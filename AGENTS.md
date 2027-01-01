@@ -37,6 +37,7 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/app.blood` | `run`, `App`, and the turns Swift asks for |
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
 | `swiftui/view.blood`, `node.blood`, `style.blood` | The view tree, its JSON, styles |
+| `swiftui/testing/` | The test kit. `screen.blood` alone knows node kinds; teach it new controls |
 | `swiftui/swift/` | The renderer: `App` (turns, store), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
@@ -71,6 +72,7 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 ## Testing
 
 - Test what a user would notice. A bug found by hand gets a test that fails without the fix.
+- Test app logic with `swiftui.testing`. Go through Swift only to test Swift.
 - Run anything about timing many times. An early success proves little.
 - Never touch the user's own data: no general pasteboard, no real app settings, no other keychain items.
   Test names start with `dev.bloodswift.tests.`. Nothing may open windows or take focus during `blood test`.

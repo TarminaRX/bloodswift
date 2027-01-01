@@ -1,1 +1,1 @@
-Workspace { members: ["swiftui", "foundation", "security", "appkit", "examples/*"] }
+Workspace { members: ["swiftui", "swiftui/testing", "foundation", "security", "appkit", "examples/*"] }

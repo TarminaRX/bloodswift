@@ -1,5 +1,64 @@
 namespace todo
 
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start(), update) }
+
+test "adding a task clears the field" {
+    let ui = app()
+    ui.type("New task", "Buy milk")
+    ui.click("Add")
+    assert ui.sees("1 left of 1") && ui.field("New task") == ""
+    assert ui.sees("Buy milk") && !ui.checked("Buy milk")
+}
+
+test "spaces around a task go, and nothing but spaces adds nothing" {
+    let ui = app()
+    ui.type("New task", "  two  words ")
+    ui.click("Add")
+    assert ui.state.tasks[0].title == "two  words"
+    ui.type("New task", "   ")
+    ui.click("Add")
+    assert ui.sees("1 left of 1") && ui.field("New task") == "   "
+}
+
+test "buttons in a list act on their own row" {
+    let ui = app()
+    for title in ["a", "b", "c"] {
+        ui.type("New task", title)
+        ui.click("Add")
+    }
+    ui.toggle("b")
+    assert !ui.checked("a") && ui.checked("b") && !ui.checked("c") && ui.sees("2 left of 3")
+    ui.click("Delete a")
+    assert !ui.has("a") && ui.checked("b") && ui.sees("1 left of 2")
+    ui.drag("Size", 22.0)
+    assert ui.sees("Size 22")
+}
+
+test "random users never break the list" {
+    app().fuzz([
+        swiftui.testing.rule("the count matches the list", { ui =>
+            let left: u64 = 0
+            for t in ui.state.tasks { if !t.done { left += 1 } }
+            ui.sees("$left left of ${ui.state.tasks.len()}")
+        }),
+        swiftui.testing.rule("no task is blank or padded", { ui =>
+            let good = true
+            for t in ui.state.tasks { if t.title.is_empty() || t.title != t.title.trim() { good = false } }
+            good
+        }),
+        swiftui.testing.rule("each task has its own key", { ui =>
+            let good = true
+            for i in 0..ui.state.tasks.len() {
+                if ui.state.tasks[i].key >= ui.state.next_key { good = false }
+                for j in 0..i { if ui.state.tasks[i].key == ui.state.tasks[j].key { good = false } }
+            }
+            good
+        }),
+    ], .{ runs: 100 })
+}
+
 priv fn add(mut s: State, move title: str) {
     let cmds = swiftui.Cmds.new<Msg>()
     update(mut s, .Draft(title), mut cmds)
@@ -31,34 +90,6 @@ priv fn send(mut s: State, ev: swiftui.Event) -> bool {
 priv fn click(mut s: State, label: str) -> bool {
     let .Some(id) = find(tree(s), label) else { return false }
     send(mut s, swiftui.Event { id, text: "", value: 0.0 })
-}
-
-test "typing and adding makes a task and clears the field" {
-    let s = start()
-    assert send(mut s, swiftui.Event { id: 3, text: "  Buy milk ", value: 0.0 })
-    assert s.draft == "  Buy milk "
-    assert click(mut s, "Add")
-    assert s.tasks.len() == 1 && s.tasks[0].title == "Buy milk" && s.draft == ""
-    assert click(mut s, "Add")
-    assert s.tasks.len() == 1
-}
-
-test "buttons in a list act on their own row" {
-    let s = start()
-    add(mut s, move "a")
-    add(mut s, move "b")
-    add(mut s, move "c")
-    assert click(mut s, "b")
-    assert !s.tasks[0].done && s.tasks[1].done && !s.tasks[2].done
-    assert click(mut s, "Delete a")
-    assert s.tasks.len() == 2 && s.tasks[0].title == "b" && s.tasks[1].title == "c"
-    assert find(tree(s), "1 left of 2").is_some()
-}
-
-test "an event for a label or a missing node does nothing" {
-    let s = start()
-    assert !send(mut s, swiftui.Event { id: 1, text: "x", value: 1.0 })
-    assert !send(mut s, swiftui.Event { id: 999, text: "x", value: 1.0 })
 }
 
 test "Swift round trips reach Blood state at 0 and 500 tasks" {

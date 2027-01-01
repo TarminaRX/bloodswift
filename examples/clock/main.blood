@@ -13,7 +13,7 @@ pub struct State {
     page: str
 }
 
-@derive(swiftui.Message)
+@derive(swiftui.Message, Show)
 @swiftui.Message(perform: work)
 pub enum Msg {
     Launch

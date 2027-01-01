@@ -1,0 +1,188 @@
+/// Everything that could happen next, and each step told as a user would tell it.
+namespace swiftui.testing
+
+/// A reproducible stream of small random numbers.
+struct Dice { seed: u64, rolls: u64 }
+
+fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.rolls += 1
+    std.rand.splitmix_word(d.seed, d.rolls) % std.num.max(n, 1)
+}
+
+/// What a user could do to the screen. With `dice`, one value for each control; without, each of
+/// `words` and choices, and a slider's two ends.
+fn Page.moves(page: Page, words: Vec<str>, mut dice: Dice, some: bool) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let open = false
+    for i in 0..page.controls.len() {
+        if page.controls[i].role == .Tab && page.controls[i].on { open = true }
+        if page.controls[i].disabled { continue }
+        match page.controls[i].role {
+            .Press => out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab])))
+            .Tab => {
+                if !page.controls[i].on { out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab]))) }
+            }
+            .Toggle => out.push(.Toggle(page.address(i, [Role.Toggle])))
+            .Field => {
+                if words.is_empty() { continue }
+                let name = page.address(i, [Role.Field])
+                if some {
+                    out.push(.Type(name, words[dice.below(words.len())].clone()))
+                } else {
+                    for w in words {
+                        if w != page.controls[i].text { out.push(.Type(name.clone(), w.clone())) }
+                    }
+                }
+            }
+            .Slider => {
+                let name = page.address(i, [Role.Slider])
+                let (low, high) = (page.controls[i].args[0], page.controls[i].args[1])
+                if !(high >= low) { continue }
+                if some {
+                    let at = match dice.below(4) {
+                        0 => low
+                        1 => high
+                        _ => low + (high - low) * dice.below(101).to_f64() / 100.0
+                    }
+                    out.push(.Drag(name, std.num.min(std.num.max(at, low), high)))
+                } else {
+                    if page.controls[i].value != low { out.push(.Drag(name.clone(), low)) }
+                    if page.controls[i].value != high { out.push(.Drag(name, high)) }
+                }
+            }
+            .Stepper => {
+                let name = page.address(i, [Role.Stepper])
+                if page.controls[i].value < page.controls[i].args[1] { out.push(.Increase(name.clone())) }
+                if page.controls[i].value > page.controls[i].args[0] { out.push(.Decrease(name)) }
+            }
+            .Picker => {
+                let name = page.address(i, [Role.Picker])
+                let others: Vec<str> = []
+                for j in 0..page.controls[i].options.len() {
+                    if page.controls[i].value != j.to_f64() { others.push(page.controls[i].options[j].clone()) }
+                }
+                if others.is_empty() { continue }
+                if some {
+                    out.push(.Pick(name, others[dice.below(others.len())].clone()))
+                } else {
+                    for choice in others { out.push(.Pick(name.clone(), choice.clone())) }
+                }
+            }
+            .Progress | .Image => ()
+        }
+    }
+    if open { out.push(.Back) }
+    out
+}
+
+/// What the servers and background jobs could do now.
+fn Ui.replies<S, M>(ui: Ui<S, M>, words: Vec<str>, bodies: Vec<str>, mut dice: Dice, some: bool) -> Vec<Action> {
+    let out: Vec<Action> = []
+    let jobs: u64 = 0
+    let urls: Vec<str> = []
+    for p in ui.pending {
+        let kind = p.request.kind.clone()
+        if kind == "run" {
+            out.push(.Finish(jobs))
+            jobs += 1
+        }
+        if kind != "fetch" && kind != "connect" { continue }
+        let url = p.request.url.clone()
+        let skip: u64 = 0
+        for u in urls { if u == url { skip += 1 } }
+        urls.push(url.clone())
+        let news: Vec<News> = []
+        if kind == "fetch" {
+            if some {
+                let body = if bodies.is_empty() { "" } else { bodies[dice.below(bodies.len())].clone() }
+                let status: u64 = match dice.below(6) {
+                    0 => 404
+                    1 => 500
+                    _ => 200
+                }
+                news.push(.Reply(status, body, []))
+            } else {
+                for body in bodies { news.push(.Reply(200, body.clone(), [])) }
+                news.push(.Reply(500, "", []))
+            }
+            news.push(.Failed("offline"))
+            if p.request.progress == .Some(true) { news.push(.Progress(50, .Some(100))) }
+            if p.request.stream == .Some(true) {
+                let text = if words.is_empty() { "" } else if some { words[dice.below(words.len())].clone() } else { words[0].clone() }
+                news.push(.Part("data: $text\n\n"))
+            }
+        } else {
+            if !p.open { news.push(.Opened) }
+            if p.open {
+                if !words.is_empty() { news.push(.Text(words[if some { dice.below(words.len()) } else { words.len() - 1 }].clone())) }
+                news.push(.Closed(1000, ""))
+            }
+            if p.request.reconnect == .Some(true) && !p.lost { news.push(.Lost("offline")) }
+            news.push(.Failed("offline"))
+        }
+        for n in move news { out.push(.Hear(url.clone(), skip, n)) }
+    }
+    out
+}
+
+/// A step in plain words, before it happens.
+fn Ui.tell<S, M>(ui: Ui<S, M>, a: Action) -> str {
+    match a {
+        .Click(name) => "click \"$name\""
+        .Toggle(name) => "toggle \"$name\""
+        .Type(name, text) => "type ${quoted(text)} into \"$name\""
+        .Pick(name, choice) => "choose ${quoted(choice)} in \"$name\""
+        .Drag(name, to) => "drag \"$name\" to ${number(to)}"
+        .Increase(name) => "press + on \"$name\""
+        .Decrease(name) => "press - on \"$name\""
+        .Back => "go back"
+        .Wait(ms) => "wait $ms ms"
+        .Fire(n) => {
+            let timers = ui.timers()
+            if n < timers.len() { "the timer with ${timers[n]} ms left goes off" } else { "a timer goes off" }
+        }
+        .Finish(_) => "the background job finishes"
+        .Hear(url, skip, news) => hearsay(url, skip, news)
+    }
+}
+
+/// `s` as a Blood string literal.
+priv fn literal(s: str) -> str {
+    let out = s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    // `$$` is how a literal writes one dollar, so each takes two.
+    "\"${out.replace("$", "$$$$")}\""
+}
+
+priv fn literal_news(news: News) -> str {
+    match news {
+        .Reply(status, body, _) => ".Reply($status, ${literal(body)}, [])"
+        .Failed(why) => ".Failed(${literal(why)})"
+        .Progress(got, total) => match total {
+            .Some(all) => ".Progress($got, .Some($all))"
+            .None => ".Progress($got, .None)"
+        }
+        .Part(text) => ".Part(${literal(text)})"
+        .Opened => ".Opened"
+        .Text(text) => ".Text(${literal(text)})"
+        .Lost(why) => ".Lost(${literal(why)})"
+        .Closed(code, reason) => ".Closed($code, ${literal(reason)})"
+    }
+}
+
+/// The action as code, to paste into `ui.replay([..])`.
+fn code(a: Action) -> str {
+    match a {
+        .Click(name) => ".Click(${literal(name)})"
+        .Toggle(name) => ".Toggle(${literal(name)})"
+        .Type(name, text) => ".Type(${literal(name)}, ${literal(text)})"
+        .Pick(name, choice) => ".Pick(${literal(name)}, ${literal(choice)})"
+        .Drag(name, to) => ".Drag(${literal(name)}, ${to})"
+        .Increase(name) => ".Increase(${literal(name)})"
+        .Decrease(name) => ".Decrease(${literal(name)})"
+        .Back => ".Back"
+        .Wait(ms) => ".Wait($ms)"
+        .Fire(n) => ".Fire($n)"
+        .Finish(n) => ".Finish($n)"
+        .Hear(url, skip, news) => ".Hear(${literal(url)}, $skip, ${literal_news(news)})"
+    }
+}

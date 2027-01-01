@@ -12,6 +12,9 @@ pub struct State {
     /// Where downloads go. Each gets its own name, since a shown picture isn't read again.
     folder: str
     downloads: u64
+    /// The pending request and download, or 0. Only the latest of each counts.
+    send: u64
+    download: u64
 }
 
 @derive(swiftui.Message)
@@ -40,6 +43,8 @@ pub fn start(move folder: str) -> State {
         picture: ""
         folder
         downloads: 0
+        send: 0
+        download: 0
     }
 }
 
@@ -61,7 +66,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Send => {
             s.status = "Sending…"
             s.text = ""
-            let _ = cmds.fetch(request(s), .Got(.Pending))
+            cmds.cancel(s.send)
+            s.send = cmds.fetch(request(s), .Got(.Pending))
         }
         .Got(response) => match move response {
             .Reply(r) => {
@@ -76,7 +82,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             s.downloads += 1
             s.status = "Downloading…"
             let path = "${s.folder}/picture-${s.downloads}"
-            let _ = cmds.fetch(swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }, .Saved(path, .Pending))
+            cmds.cancel(s.download)
+            s.download = cmds.fetch(swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }, .Saved(path, .Pending))
         }
         .Saved(path, response) => match move response {
             .Reply(r) => {
