@@ -13,7 +13,7 @@ Blood is pre-alpha, and so is this.
 
 | Package | What it does | iPhone |
 |---|---|---|
-| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests | yes |
+| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
 | [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
 | [`security/`](security) | Keychain passwords, secure random bytes | not yet |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
@@ -27,6 +27,7 @@ Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
 examples/gallery/gallery    # every view and style
 examples/clock/clock        # a timer, background work and a web request
 examples/web/web            # any web request, and pictures
+examples/live/live          # download progress, a live event stream, a WebSocket
 examples/todo/todo          # a to-do list that remembers its tasks
 examples/dialog/dialog      # alerts and file panels from a SwiftUI app
 examples/desktop/desktop    # AppKit from the command line
@@ -74,7 +75,16 @@ let _ = cmds.fetch(swiftui.HttpRequest { url, method: "POST", body: std.bytes.of
 let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path }, .Downloaded)
 ```
 
-They go through Apple's URLSession rather than Blood's own `http` package, whose TLS is unaudited.
+Replies can also arrive bit by bit. Each step is a message, and `cmds.cancel(id)` ends any of them:
+
+```blood
+let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path, progress: true }, .Downloading) // .Progress, then .Reply
+let _ = cmds.fetch(swiftui.HttpRequest { url, stream: true }, .Listening)                    // .Part, then .Reply
+s.socket = cmds.connect("wss://example.com/chat", [], .Talking)                              // .Opened, .Text, .Closed
+let _ = cmds.send(s.socket, "hello")
+```
+
+`swiftui.Sse` turns the parts of an event stream into events. All of this goes through Apple's URLSession rather than Blood's own `http` package, whose TLS is unaudited.
 
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
@@ -91,8 +101,11 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 
 - **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
   rows on an M5, before SwiftUI draws.
-- **Web requests report nothing until they finish:** no progress, streaming or WebSockets. Headers are
-  plain ASCII.
+- **Request headers** are plain ASCII.
+- **A WebSocket doesn't reconnect by itself.** A server that stops answering is noticed within 40
+  seconds.
+- **A busy stream redraws the screen for every part.** Wikipedia's live edits take about 15% of one M5
+  core.
 - **A reply not saved to a file is held in memory**, whatever its size.
 - **Cancelling background work** hides its result but doesn't stop it.
 - **Each app exports one callback**, because Blood can't export generic functions.

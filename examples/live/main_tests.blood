@@ -1,0 +1,312 @@
+/// Against servers on this machine that answer slowly, in pieces, or badly.
+namespace live
+
+/// Notes what arrives, one line each, and plays the client's side of each test.
+priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Downloaded(response) | .Heard(response) => s.events.push(match move response {
+            .Progress { sent, received, total } => "progress $sent $received ${total ?? 0}"
+            .Part(bytes) => {
+                // "stop" asks the client to hang up.
+                let text = std.text.from_utf8_lossy(bytes)
+                if text.contains("stop") { cmds.cancel(1) }
+                "part $text"
+            }
+            .Reply(r) => "reply ${r.status} ${r.text()}"
+            .Failed(why) => "failed $why"
+        })
+        .Said(event) => match move event {
+            .Opened => {
+                s.events.push("open")
+                let _ = cmds.send(1, "héllo 👋")
+                let _ = cmds.send_bytes(1, [0u8, 10, 255])
+            }
+            .Text(text) => {
+                if text == "héllo 👋" { let _ = cmds.send(1, "big") }
+                if text == "bye?" {
+                    let big: Vec<u8> = Vec.filled(3000000, 1)
+                    let _ = cmds.send_bytes(1, big)
+                    let _ = cmds.send(1, "last")
+                    cmds.cancel(1)
+                }
+                s.events.push("text $text")
+            }
+            .Bytes(b) => {
+                if b.len() > 1000 { let _ = cmds.send(1, "close") }
+                s.events.push(if b.len() < 10 { "bytes ${std.enc.hex_str(b)}" } else { "bytes ${b.len()}" })
+            }
+            .Closed { code, reason } => s.events.push("closed $code $reason")
+            .Failed(why) => s.events.push("failed $why")
+        }
+        _ => ()
+    }
+}
+
+@c_fn("live_test_call")
+pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, script) }
+
+priv extern service TestCalls {
+    @c_symbol("live_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
+/// Everything that arrived before the commands in `cmds` ended.
+priv fn play(move cmds: swiftui.Cmds<Msg>) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+    let app = swiftui.open<State, Msg>(start(move "/nowhere"), move cmds)
+    assert swiftui.settle(app, TestCalls.call(), 8000) == 0
+    std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state.events.clone()
+}
+
+priv fn fetch(move r: swiftui.HttpRequest) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+    let cmds = swiftui.Cmds.new<Msg>()
+    let _ = cmds.fetch(r, .Listening)
+    play(move cmds)
+}
+
+priv fn listen() -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+}
+
+/// Accepts a client and reads its request, up to the blank line.
+priv fn accept(listener: std.os.Fd, mut head: str) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    errdefer std.sys.Net.close_quiet(move client)
+    let got = std.bytes.Bytes.new()
+    while !std.text.from_utf8_lossy(got.view_of()).contains("\r\n\r\n") {
+        if std.sys.Net.recv_upto(client, mut got, 1)? == 0 { break }
+    }
+    head = std.text.from_utf8_lossy(got.view_of())
+    client
+}
+
+/// Answers with `pieces`, pausing before each. True if the client was still there at the end.
+priv fn drip(listener: std.os.Fd, head: str, pieces: Vec<Vec<u8>>, pause: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let request = ""
+    let client = accept(listener, mut request)?
+    defer std.sys.Net.close_quiet(move client)
+    std.sys.Net.send(client, std.bytes.of_str("$head\r\nConnection: close\r\n\r\n"))?
+    for p in pieces {
+        std.time.sleep(std.time.millis(pause.to_i64()))
+        let sent = try std.sys.Net.send(client, p)
+        if sent.is_err() { return false }
+    }
+    true
+}
+
+test "a streamed reply arrives while the server is still sending" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        scope {
+            let pieces: Vec<Vec<u8>> = [std.bytes.of_str("one"), std.bytes.of_str("two\n"), std.bytes.of_str("three")]
+            let server = fork { drip(listener, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", pieces, 200)? }
+            let got = fetch(swiftui.HttpRequest { url: url.clone(), stream: true })
+            assert std.tasks.Task.join(move server).is_ok()
+            assert got == ["part one", "part two\n", "part three", "reply 200 "]
+        }
+        // An error page isn't part of the stream.
+        scope {
+            let server = fork { drip(listener, "HTTP/1.1 500 Oops", [std.bytes.of_str("so "), std.bytes.of_str("sorry")], 50)? }
+            let got = fetch(swiftui.HttpRequest { url: url.clone(), stream: true })
+            assert std.tasks.Task.join(move server).is_ok()
+            assert got == ["reply 500 so sorry"]
+        }
+        // Hanging up reaches the server, which would otherwise send for 10 seconds.
+        scope {
+            let pieces: Vec<Vec<u8>> = [std.bytes.of_str("stop")]
+            for _ in 0..100 { pieces.push(Vec.filled(100000, 46)) }
+            let server = fork { drip(listener, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream", pieces, 100)? }
+            let got = fetch(swiftui.HttpRequest { url, stream: true })
+            assert got == ["part stop"]
+            assert std.tasks.Task.join(move server)? == false
+        }
+    }
+}
+
+test "progress rises to the size the server gave" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let dir = std.r#test.TempDir.with_prefix("bloodswift-live")?
+        defer std.r#test.TempDir.close(move dir) ?? ()
+        // Into memory, then into a file.
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        let pieces: Vec<Vec<u8>> = []
+        for _ in 0..5 { pieces.push(Vec.filled(100000, 46)) }
+        for path in ["", dir.join("download")?] {
+            scope {
+                let server = fork { drip(listener, "HTTP/1.1 200 OK\r\nContent-Length: 500000", pieces, 250)? }
+                let got = fetch(swiftui.HttpRequest { url: url.clone(), progress: true, save_to: path.clone() })
+                assert std.tasks.Task.join(move server).is_ok()
+                let last: u64 = 0
+                let seen: u64 = 0
+                for line in got {
+                    if !line.starts_with("progress ") { continue }
+                    let parts = line.split(" ")
+                    let received = std.num.parse_u64(parts[2])?
+                    assert received >= last && parts[3] == if received == 0 { parts[3] } else { "500000" }
+                    last = received
+                    seen += 1
+                }
+                assert seen >= 3 && last >= 300000
+                assert got[got.len() - 1].starts_with("reply 200")
+            }
+        }
+    }
+}
+
+// A WebSocket server, as RFC 6455 has it.
+
+priv fn frame(first: u8, payload: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(first)
+    if payload.len() < 126 {
+        out.push_byte(payload.len().to_u8())
+    } else if payload.len() < 65536 {
+        out.push_byte(126)
+        out.push_u16_be(payload.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(payload.len())
+    }
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn read(client: std.os.Fd, count: u64) -> Vec<u8> needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while got.len() < count {
+        if std.sys.Net.recv_upto(client, mut got, count - got.len())? == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move got)
+}
+
+/// The next frame's first byte and its payload; the first byte is 0 once the client is gone.
+priv fn read_frame(client: std.os.Fd, mut payload: Vec<u8>) -> u8 needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = read(client, 2)?
+    if head.len() < 2 { return 0 }
+    assert head[1] >= 128 // Clients must mask.
+    let len = (head[1] - 128).to_u64()
+    if len >= 126 {
+        let wide = read(client, if len == 126 { 2 } else { 8 })?
+        len = 0
+        for b in wide { len = len * 256 + b.to_u64() }
+    }
+    let mask = read(client, 4)?
+    payload = read(client, len)?
+    for i in 0..payload.len() { payload[i] = payload[i] ^ mask[i % 4] }
+    head[0]
+}
+
+/// Echoes until told otherwise, and returns what it got.
+priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    let head = ""
+    let client = accept(listener, mut head)?
+    defer std.sys.Net.close_quiet(move client)
+    let key = ""
+    for line in head.lines() {
+        if line.starts_with("Sec-WebSocket-Key: ") { key = line[19..].trim().clone() }
+    }
+    let h = std.crypto.Sha1.new()
+    h.update(std.bytes.of_str("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+    let answer = std.enc.base64_str(h.finish(), .Standard)
+    std.sys.Net.send(client, std.bytes.of_str("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $answer\r\n\r\n"))?
+    let log: Vec<str> = []
+    if head.contains("X-Token: abc\r\n") { log.push("token") }
+    while true {
+        let payload: Vec<u8> = []
+        let first = read_frame(client, mut payload)?
+        if first == 0 { break }
+        if first == 137 {
+            std.sys.Net.send(client, frame(138, payload))?
+            continue
+        }
+        if first == 138 {
+            log.push("pong")
+            continue
+        }
+        let text = std.text.from_utf8_lossy(payload)
+        if first == 136 {
+            log.push("closed ${if payload.len() >= 2 { payload[0].to_u64() * 256 + payload[1].to_u64() } else { 0 }}")
+            break
+        }
+        log.push(if first == 129 { text.clone() } else if payload.len() > 10 { "${payload.len()} bytes" } else { std.enc.hex_str(payload) })
+        match text {
+            // In two fragments, cut inside the é, with a ping between them.
+            "héllo 👋" => {
+                std.sys.Net.send(client, frame(1, payload[..2]))?
+                std.sys.Net.send(client, frame(137, []))?
+                std.sys.Net.send(client, frame(128, payload[2..]))?
+            }
+            "big" => {
+                let big: Vec<u8> = Vec.filled(3000000, 1)
+                std.sys.Net.send(client, frame(130, big))?
+            }
+            "close" => std.sys.Net.send(client, frame(136, [15u8, 161, 'd', 'o', 'n', 'e']))?
+            "ask" => std.sys.Net.send(client, frame(129, std.bytes.of_str("bye?")))?
+            "drop" => return log
+            "last" => ()
+            _ if payload.len() > 10 && first == 130 => ()
+            _ => std.sys.Net.send(client, frame(first, payload))?
+        }
+    }
+    log
+}
+
+priv fn connect(port: u16, first: str) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+    let cmds = swiftui.Cmds.new<Msg>()
+    let id = cmds.connect("ws://127.0.0.1:$port/", [swiftui.Header { name: "X-Token", value: "abc" }], .Talking)
+    // Before it opens, in the same batch.
+    if !first.is_empty() { assert cmds.send(id, first) }
+    play(move cmds)
+}
+
+test "a socket talks both ways, in order, until the server closes it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork { talk(listener)? }
+            let got = connect(port, "early")
+            let heard = std.tasks.Task.join(move server)?
+            assert heard[0] == "token" && heard[1] == "early" && heard[2] == "héllo 👋" && heard[3] == "000aff"
+            assert got[0] == "open" && got[1] == "text early"
+            assert got.contains("text héllo 👋") && got.contains("bytes 000aff") && got.contains("bytes 3000000")
+            assert got[got.len() - 1] == "closed 4001 done"
+        }
+    }
+}
+
+test "cancelling closes a socket politely, and losing one is told apart" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork { talk(listener)? }
+            let got = connect(port, "ask")
+            let heard = std.tasks.Task.join(move server)?
+            // All that was sent before the goodbye, however large, arrives before it.
+            let n = heard.len()
+            assert heard[n - 3] == "3000000 bytes" && heard[n - 2] == "last" && heard[n - 1] == "closed 1000"
+            assert got.contains("open") && !got.contains("closed 1000 ")
+        }
+        scope {
+            let server = fork { talk(listener)? }
+            let got = connect(port, "drop")
+            assert std.tasks.Task.join(move server).is_ok()
+            assert got[got.len() - 1].starts_with("failed ")
+        }
+        // A plain web page.
+        scope {
+            let server = fork { drip(listener, "HTTP/1.1 404 Not Found\r\nContent-Length: 2", [std.bytes.of_str("no")], 1)? }
+            let got = connect(port, "")
+            assert std.tasks.Task.join(move server).is_ok()
+            assert got == ["failed the server answered HTTP 404, not a WebSocket"]
+        }
+        let cmds = swiftui.Cmds.new<Msg>()
+        let _ = cmds.connect("https://example.invalid/", [], .Talking)
+        assert play(move cmds) == ["failed not a ws or wss address: https://example.invalid/"]
+    }
+}

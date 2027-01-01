@@ -1,0 +1,23 @@
+namespace swiftui
+
+/// The events in `text`, fed `size` bytes at a time.
+priv fn events(text: str, size: u64) -> Vec<str> {
+    let p = Sse.new()
+    let bytes = std.bytes.of_str(text)
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + size, bytes.len())
+        for e in p.push(bytes[at..end]) { out.push("${e.name}|${e.data}|${e.id}") }
+        at = end
+    }
+    out
+}
+
+test "events come out the same however the stream is cut" {
+    let text = "\u{FEFF}: hello\ndata: one\n\nevent: tick\nid: 7\ndata: a\ndata:  b\r\n\r\ndata:héllo 👋\r\rid\ndata\n\nevent: empty\n\ndata: unfinished"
+    let want: Vec<str> = ["message|one|", "tick|a\n b|7", "message|héllo 👋|7", "message||"]
+    for size in 1u64..40 {
+        assert events(text, size) == want
+    }
+}

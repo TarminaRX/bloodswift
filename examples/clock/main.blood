@@ -96,6 +96,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             s.page = match response {
                 .Reply(r) => "HTTP ${r.status}, ${r.body.len()} bytes"
                 .Failed(why) => "Failed: $why"
+                .Progress { .. } | .Part(_) => "" // Only for requests that ask.
             }
         }
         // Requests for `perform` and `receive`; `update` never gets one.

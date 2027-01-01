@@ -34,7 +34,7 @@ priv fn fill(mut out: [u8], text: str) -> u64 {
 
 /// The body of an app's one callback. `op` matches `Op` in `App.swift`.
 /// `update` may need services: wrap it in a closure inside `provide`, as `examples/dialog` does.
-pub fn handle<S: std.Storable, M: Effects + std.Portable + std.Storable>(
+pub fn handle<S: std.Storable, M: Effects + std.Portable + std.Storable + std.Clone>(
     app: u64,
     op: u64,
     mut buf: [u8],
@@ -64,7 +64,7 @@ pub fn handle<S: std.Storable, M: Effects + std.Portable + std.Storable>(
                 json
             }))
         }
-        // A command finished.
+        // A command has news.
         3 => {
             let split = buf.len()
             for i in 0..buf.len() {

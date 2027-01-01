@@ -79,6 +79,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.text = r.text()
             }
             .Failed(why) => s.status = "Failed: $why"
+            .Progress { .. } | .Part(_) => () // Only for requests that ask.
         }
         .PictureUrl(text) => s.picture_url = text
         .Download => {
@@ -93,6 +94,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 if r.ok() { s.picture = path }
             }
             .Failed(why) => s.status = "Failed: $why"
+            .Progress { .. } | .Part(_) => () // Only for requests that ask.
         }
         .Sent | .Downloading(_) => () // Tags for `receive`; `update` never gets one.
     }

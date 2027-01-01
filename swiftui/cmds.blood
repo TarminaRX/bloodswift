@@ -16,6 +16,12 @@ pub struct HttpRequest {
     /// A file to write the body to instead of handing it over, for large files and for pictures to
     /// show with `.Image`. Only a 2xx reply is saved, replacing what was there.
     save_to: str = ""
+    /// Also sends [[Response.Progress]] while it runs.
+    progress: bool = false
+    /// Sends the body as [[Response.Part]]s while it arrives, for replies that are long or never end.
+    /// Only a 2xx reply is streamed. Raise `timeout_ms` for a server that goes quiet.
+    /// If the server sends no Content-Type, or text/plain, Apple holds back the first 512 bytes.
+    stream: bool = false
 }
 
 /// What a server answered. Read JSON with `std.json.decode_bytes<T>(reply.body)`.
@@ -35,11 +41,28 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
     .None
 }
 
-/// How a [[Cmds.fetch]] ended.
+/// What comes of a [[Cmds.fetch]]: any `Progress` and `Part`s, then one of the others to end it.
 pub enum Response {
-    /// The server answered, whatever the status.
+    /// Bytes so far, about ten times a second. `total` is the size of the reply, if the server said;
+    /// for an upload, compare `sent` with the body's length.
+    Progress { sent: u64, received: u64, total: Option<u64> }
+    /// The next bytes of a streamed body. They can end anywhere, even inside a character: [[Sse]]
+    /// puts them back together for event streams.
+    Part(Vec<u8>)
+    /// The server answered, whatever the status. The body is empty if it was saved or streamed.
     Reply(Reply)
     /// No answer, such as a refused connection or a bad address.
+    Failed(str)
+}
+
+/// What comes of a [[Cmds.connect]]. Nothing follows `Closed` or `Failed`.
+pub enum SocketEvent {
+    Opened
+    Text(str)
+    Bytes(Vec<u8>)
+    /// The server ended it. A `code` of 1000 is a normal end.
+    Closed { code: u64, reason: str }
+    /// It never opened, or the connection was lost.
     Failed(str)
 }
 
@@ -51,8 +74,11 @@ pub trait Effects {
     /// thread with nothing but the message, so it can't touch app state.
     fn perform(move msg: Self) -> Self from { msg } { msg }
 
-    /// The message to send when a [[Cmds.fetch]] ends. `tag` is the one given to it.
+    /// The message to send for each response to a [[Cmds.fetch]]. `tag` is the one given to it.
     fn receive(move tag: Self, move response: Response) -> Self from { tag } { tag }
+
+    /// The message to send for each event of a [[Cmds.connect]]. `tag` is the one given to it.
+    fn socket(move tag: Self, move event: SocketEvent) -> Self from { tag } { tag }
 }
 
 /// One thing for Swift to do. It holds no message: Swift only sees ids.
@@ -73,16 +99,36 @@ pub struct Request {
     body: str = ""
     @std.Json(omit_empty)
     save_to: str = ""
+    /// For a socket.
+    @std.Json(omit_empty)
+    text: str = ""
+    @std.Json(omit_empty)
+    progress: Option<bool> = .None
+    @std.Json(omit_empty)
+    stream: Option<bool> = .None
 }
 
-/// What Swift sends when command `id` finishes. A reply's body follows the JSON, after a newline:
-/// it can be large, and needn't be text.
+/// What Swift sends when command `id` has news. An empty `kind` is the end of it. Bytes, such as a
+/// reply's body, follow the JSON after a newline: they can be many, and needn't be text.
 @derive(std.Json)
-pub struct Delivery { id: u64, job: u64, status: u64, headers: Vec<Header>, error: str }
+pub struct Delivery {
+    id: u64
+    kind: str = ""
+    job: u64 = 0
+    /// The HTTP status, or a socket's close code.
+    status: u64 = 0
+    headers: Vec<Header> = []
+    error: str = ""
+    sent: u64 = 0
+    received: u64 = 0
+    @std.Json(omit_empty)
+    total: Option<u64> = .None
+}
 
 enum Waiting<M> {
     Timer(M)
-    Get(M)
+    Fetch(M)
+    Socket(M)
     Job
 }
 
@@ -118,14 +164,41 @@ pub fn Cmds.get<M>(mut c: Cmds<M>, url: str, move tag: M) -> u64 {
     c.fetch(HttpRequest { url: url.clone() }, move tag)
 }
 
+/// Left out of the JSON unless on.
+priv fn flag(on: bool) -> Option<bool> { if on { .Some(true) } else { .None } }
+
 /// Like [[Cmds.get]], for any request. Redirects are followed.
 pub fn Cmds.fetch<M>(mut c: Cmds<M>, move request: HttpRequest, move tag: M) -> u64 {
-    let HttpRequest { url, method, headers, body, timeout_ms, save_to } = request
-    c.add(Request { id: 0, kind: "fetch", ms: timeout_ms, url, method, headers, body: std.enc.base64_str(body, .Standard), save_to }, .Get(move tag))
+    let HttpRequest { url, method, headers, body, timeout_ms, save_to, progress, stream } = request
+    c.add(Request {
+        id: 0, kind: "fetch", ms: timeout_ms, url, method, headers, body: std.enc.base64_str(body, .Standard), save_to,
+        progress: flag(progress), stream: flag(stream),
+    }, .Fetch(move tag))
 }
 
-/// Forgets command `id`, so its message never arrives, even one already on its way. A timer or
-/// request is also stopped; a running `perform` can't be, and finishes unheard.
+/// Opens a WebSocket to a ws or wss `url` and sends [[Effects.socket]] of `tag` and each event.
+/// [[Cmds.cancel]] closes it.
+pub fn Cmds.connect<M>(mut c: Cmds<M>, url: str, move headers: Vec<Header>, move tag: M) -> u64 {
+    c.add(Request { id: 0, kind: "connect", url: url.clone(), headers }, .Socket(move tag))
+}
+
+/// Sends `text` on socket `id`, after what was sent before, even if it hasn't opened yet. False if the
+/// socket is gone.
+pub fn Cmds.send<M>(mut c: Cmds<M>, id: u64, text: str) -> bool {
+    if !c.waiting.contains(id) { return false }
+    c.requests.push(Request { id, kind: "send", text: text.clone() })
+    true
+}
+
+/// Like [[Cmds.send]], for bytes.
+pub fn Cmds.send_bytes<M>(mut c: Cmds<M>, id: u64, bytes: [u8]) -> bool {
+    if !c.waiting.contains(id) { return false }
+    c.requests.push(Request { id, kind: "sendBytes", body: std.enc.base64_str(bytes, .Standard) })
+    true
+}
+
+/// Forgets command `id`, so its message never arrives, even one already on its way. A timer,
+/// request or socket is also stopped; a running `perform` can't be, and finishes unheard.
 /// Does nothing if `id` has finished.
 pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
     if c.waiting.remove(id) is .Some(_) {
@@ -140,21 +213,36 @@ pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
     out
 }
 
-/// The message a finished command sends, or none if it was cancelled. `body` is a reply's.
-pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable>(mut c: Cmds<M>, d: Delivery, body: [u8]) -> Option<M> {
+/// The message for `d`, or none if the command was cancelled. `bytes` are what came with it.
+pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable + std.Clone>(mut c: Cmds<M>, d: Delivery, bytes: [u8]) -> Option<M> {
     // A job's result is taken out of its box even when nobody wants it, which frees it.
     let result: Option<M> = if d.job == 0 { .None } else { .Some(std.hot.box_into_inner<M>(d.job)) }
-    let .Some(waiting) = c.waiting.remove(d.id) else { return .None }
-    match move waiting {
+    // Until the end, more will follow for the same tag.
+    let waiting = if d.kind.is_empty() || d.kind == "closed" { c.waiting.remove(d.id) } else { c.waiting.lookup(d.id) }
+    let .Some(found) = waiting else { return .None }
+    match move found {
         .Timer(msg) => .Some(msg)
         .Job => result
-        .Get(tag) => {
-            let response: Response = if d.error.is_empty() {
-                .Reply(Reply { status: d.status, headers: d.headers.clone(), body: body.to_vec() })
-            } else {
-                .Failed(d.error.clone())
-            }
-            .Some(Effects.receive<M>(move tag, move response))
-        }
+        .Fetch(tag) => .Some(Effects.receive<M>(move tag, response(d, bytes)))
+        .Socket(tag) => .Some(Effects.socket<M>(move tag, event(d, bytes)))
+    }
+}
+
+priv fn response(d: Delivery, bytes: [u8]) -> Response {
+    match d.kind {
+        "progress" => .Progress { sent: d.sent, received: d.received, total: d.total }
+        "part" => .Part(bytes.to_vec())
+        _ if d.error.is_empty() => .Reply(Reply { status: d.status, headers: d.headers.clone(), body: bytes.to_vec() })
+        _ => .Failed(d.error.clone())
+    }
+}
+
+priv fn event(d: Delivery, bytes: [u8]) -> SocketEvent {
+    match d.kind {
+        "open" => .Opened
+        "text" => .Text(std.text.from_utf8_lossy(bytes))
+        "bytes" => .Bytes(bytes.to_vec())
+        "closed" => .Closed { code: d.status, reason: d.error.clone() }
+        _ => .Failed(d.error.clone())
     }
 }

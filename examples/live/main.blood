@@ -1,0 +1,236 @@
+/// A download with a progress bar, a live event stream, and a WebSocket to talk to.
+namespace live
+
+pub struct State {
+    folder: str
+    /// The command behind each part, or 0 while it is idle.
+    download: u64
+    stream: u64
+    socket: u64
+    download_url: str
+    /// From 0 to 1, or none while the size is unknown.
+    fraction: Option<f64>
+    download_status: str
+    stream_url: str
+    sse: swiftui.Sse
+    events: Vec<str>
+    socket_url: str
+    open: bool
+    draft: str
+    talk: Vec<str>
+}
+
+pub enum Msg {
+    DownloadUrl(str)
+    Download
+    StopDownload
+    Downloading
+    Downloaded(swiftui.Response)
+    StreamUrl(str)
+    Listen
+    StopListening
+    Listening
+    Heard(swiftui.Response)
+    SocketUrl(str)
+    Connect
+    Disconnect
+    Talking
+    Said(swiftui.SocketEvent)
+    Draft(str)
+    Say
+}
+
+impl swiftui.Effects for Msg {
+    fn receive(move tag: Msg, move response: swiftui.Response) -> Msg {
+        match move tag {
+            .Downloading => .Downloaded(response)
+            .Listening => .Heard(response)
+            other => other
+        }
+    }
+
+    fn socket(move tag: Msg, move event: swiftui.SocketEvent) -> Msg {
+        match move tag {
+            .Talking => .Said(event)
+            other => other
+        }
+    }
+}
+
+pub fn start(move folder: str) -> State {
+    State {
+        folder
+        download: 0
+        stream: 0
+        socket: 0
+        download_url: "https://speed.cloudflare.com/__down?bytes=50000000"
+        fraction: .None
+        download_status: ""
+        stream_url: "https://stream.wikimedia.org/v2/stream/recentchange"
+        sse: swiftui.Sse.new()
+        events: []
+        socket_url: "wss://echo.websocket.org"
+        open: false
+        draft: ""
+        talk: []
+    }
+}
+
+/// Adds a line, and keeps only the last few.
+priv fn note(mut lines: Vec<str>, move line: str) {
+    lines.push(line)
+    if lines.len() > 6 { lines = lines.slice(lines.len() - 6, lines.len()) }
+}
+
+/// A change to a Wikipedia page, as its stream of edits describes one.
+@derive(std.Json)
+struct Edit { title: str, user: str, wiki: str }
+
+priv fn describe(data: str) -> str {
+    try {
+        let e = std.json.decode<Edit>(data)?
+        "${e.wiki}: ${e.user} changed ${e.title}"
+    } catch { std.json.Bad { .. } => data.clone() }
+}
+
+priv fn mb(bytes: u64) -> str { "${bytes / 1000000}.${bytes / 100000 % 10} MB" }
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .DownloadUrl(text) => s.download_url = text
+        .Download => {
+            s.fraction = .None
+            s.download_status = "Starting…"
+            s.download = cmds.fetch(swiftui.HttpRequest { url: s.download_url.clone(), save_to: "${s.folder}/download", progress: true }, .Downloading)
+        }
+        .StopDownload => {
+            cmds.cancel(s.download)
+            s.download = 0
+            s.download_status = "Stopped"
+        }
+        .Downloaded(response) => match move response {
+            .Progress { received, total, .. } => {
+                s.download_status = mb(received)
+                if total is .Some(all) {
+                    s.fraction = .Some(received.to_f64() / all.to_f64())
+                    s.download_status = "${mb(received)} of ${mb(all)}"
+                }
+            }
+            .Reply(r) => {
+                s.download = 0
+                s.fraction = if r.ok() { .Some(1.0) } else { .None }
+                s.download_status = if r.ok() { "Saved" } else { "HTTP ${r.status}" }
+            }
+            .Failed(why) => {
+                s.download = 0
+                s.download_status = "Failed: $why"
+            }
+            .Part(_) => ()
+        }
+
+        .StreamUrl(text) => s.stream_url = text
+        .Listen => {
+            s.sse = swiftui.Sse.new()
+            s.events = []
+            s.stream = cmds.fetch(swiftui.HttpRequest {
+                url: s.stream_url.clone(), stream: true, timeout_ms: 600000,
+                headers: [swiftui.Header { name: "Accept", value: "text/event-stream" }],
+            }, .Listening)
+        }
+        .StopListening => {
+            cmds.cancel(s.stream)
+            s.stream = 0
+        }
+        .Heard(response) => match move response {
+            .Part(bytes) => for e in s.sse.push(bytes) { note(mut s.events, describe(e.data)) }
+            .Reply(r) => {
+                s.stream = 0
+                note(mut s.events, if r.ok() { "The stream ended" } else { "HTTP ${r.status}" })
+            }
+            .Failed(why) => {
+                s.stream = 0
+                note(mut s.events, "Failed: $why")
+            }
+            .Progress { .. } => ()
+        }
+
+        .SocketUrl(text) => s.socket_url = text
+        .Connect => {
+            s.talk = []
+            s.socket = cmds.connect(s.socket_url, [], .Talking)
+        }
+        .Disconnect => {
+            cmds.cancel(s.socket)
+            s.socket = 0
+            s.open = false
+            note(mut s.talk, "Disconnected")
+        }
+        .Said(event) => match move event {
+            .Opened => {
+                s.open = true
+                note(mut s.talk, "Connected")
+            }
+            .Text(text) => note(mut s.talk, "← $text")
+            .Bytes(bytes) => note(mut s.talk, "← ${bytes.len()} bytes")
+            .Closed { code, reason } => {
+                s.socket = 0
+                s.open = false
+                note(mut s.talk, "Closed by the server: $code $reason")
+            }
+            .Failed(why) => {
+                s.socket = 0
+                s.open = false
+                note(mut s.talk, "Failed: $why")
+            }
+        }
+        .Draft(text) => s.draft = text
+        .Say => {
+            if s.draft.is_empty() || !cmds.send(s.socket, s.draft) { return }
+            note(mut s.talk, "→ ${s.draft}")
+            s.draft = ""
+        }
+        .Downloading | .Listening | .Talking => () // Tags; `update` never gets one.
+    }
+}
+
+priv fn download_url(move text: str) -> Msg { .DownloadUrl(text) }
+priv fn stream_url(move text: str) -> Msg { .StreamUrl(text) }
+priv fn socket_url(move text: str) -> Msg { .SocketUrl(text) }
+priv fn draft(move text: str) -> Msg { .Draft(text) }
+
+priv fn log(lines: Vec<str>) -> swiftui.View<Msg> {
+    .Styled(.Text(std.text.join(lines, "\n")), [.Font(.Callout), .Foreground(.Secondary)])
+}
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    .Form([
+        .Section("Download", [
+            .Row([.Field("Address", s.download_url.clone(), download_url), if s.download == 0 { .Button("Download", .Download) } else { .Button("Stop", .StopDownload) }]),
+            .Progress(if s.download == 0 && s.fraction.is_none() { .Some(0.0) } else { s.fraction }),
+            .Text(s.download_status.clone()),
+        ]),
+        .Section("Event stream", [
+            .Row([.Field("Address", s.stream_url.clone(), stream_url), if s.stream == 0 { .Button("Listen", .Listen) } else { .Button("Stop", .StopListening) }]),
+            log(s.events),
+        ]),
+        .Section("WebSocket", [
+            .Row([.Field("Address", s.socket_url.clone(), socket_url), if s.socket == 0 { .Button("Connect", .Connect) } else { .Button("Disconnect", .Disconnect) }]),
+            .Row([.Field("Message", s.draft.clone(), draft), .Styled(.Button("Send", .Say), [.Disabled(!s.open)])]),
+            log(s.talk),
+        ]),
+    ])
+}
+
+@c_fn("live_call")
+pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
+
+priv extern service Callbacks {
+    @c_symbol("live_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
+pub fn main() {
+    provide { swiftui.Sys, Callbacks, foundation.Live } {
+        let folder = "${foundation.caches_dir()}/dev.bloodswift.live"
+        swiftui.run<State, Msg>("Blood live", start(move folder), swiftui.Cmds.new<Msg>(), Callbacks.call())
+    }
+}

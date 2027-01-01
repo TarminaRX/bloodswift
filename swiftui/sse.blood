@@ -1,0 +1,54 @@
+/// Event streams (`text/event-stream`), the usual format for live updates over HTTP.
+namespace swiftui
+
+/// One event. `name` is "message" unless the server named it.
+@derive(Eq, Show)
+pub struct SseEvent { name: str, data: str, id: str }
+
+/// Puts the parts of a streamed body back together into events. Keep one in your state per stream.
+pub struct Sse { priv rest: Vec<u8>, priv name: str, priv data: Vec<str>, priv id: str, priv after_cr: bool, priv begun: bool }
+
+pub fn Sse.new() -> Sse { Sse { rest: [], name: "", data: [], id: "", after_cr: false, begun: false } }
+
+/// Takes the next part and returns the events it completes. An event still open when the stream ends
+/// is dropped, as the standard says.
+pub fn Sse.push(mut p: Sse, part: [u8]) -> Vec<SseEvent> {
+    let out: Vec<SseEvent> = []
+    for b in part {
+        // A line ends in \r, \n, or both, which can arrive in different parts.
+        let second_half = p.after_cr && b == '\n'
+        p.after_cr = b == '\r'
+        if second_half { continue }
+        if b != '\r' && b != '\n' {
+            p.rest.push(b)
+            continue
+        }
+        let line = std.text.from_utf8_lossy(p.rest)
+        p.rest.clear()
+        // A byte order mark may open the stream.
+        if !p.begun && line.starts_with("\u{FEFF}") { line = line[3..].clone() }
+        p.begun = true
+        if line.is_empty() { p.finish(mut out) } else { p.field(line) }
+    }
+    out
+}
+
+priv fn Sse.field(mut p: Sse, line: str) {
+    let colon: Option<u64> = try line.find(":")
+    let at = colon ?? line.len()
+    let value = if at < line.len() { line[at + 1..].clone() } else { "" }
+    if value.starts_with(" ") { value = value[1..].clone() }
+    match line[..at] {
+        "event" => p.name = value
+        "data" => p.data.push(move value)
+        "id" if !value.contains("\0") => p.id = value
+        _ => () // A comment, or something newer.
+    }
+}
+
+priv fn Sse.finish(mut p: Sse, mut out: Vec<SseEvent>) {
+    let name = std.mem.take(mut p.name)
+    let data = std.mem.take(mut p.data)
+    if data.is_empty() { return }
+    out.push(SseEvent { name: if name.is_empty() { "message" } else { name }, data: std.text.join(data, "\n"), id: p.id.clone() })
+}
