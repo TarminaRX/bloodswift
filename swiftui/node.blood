@@ -95,8 +95,64 @@ pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
         for s in styles { n.mods.push(modifier(s)) }
         return n
     }
-    let id = next
+    let n = own<M>(v, next)
     next += 1
+    add_kids<M>(v, mut next, mut n.children)
+    n
+}
+
+fn add_kids<M>(v: View<M>, mut next: u64, mut out: Vec<Node>) {
+    match v {
+        .Menu(_, kids) => add_all<M>(kids, mut next, mut out)
+        .IconMenu(_, _, kids) => add_all<M>(kids, mut next, mut out)
+        .Row(kids) => add_all<M>(kids, mut next, mut out)
+        .Column(kids) => add_all<M>(kids, mut next, mut out)
+        .Form(kids) => add_all<M>(kids, mut next, mut out)
+        .Section(_, kids) => add_all<M>(kids, mut next, mut out)
+        .List(items) => for item in items {
+            let child = to_node<M>(item.view, mut next)
+            child.key = .Some(item.key)
+            out.push(move child)
+        }
+        .Scroll(inner) => out.push(to_node<M>(inner, mut next))
+        .Split(_, _, _, detail) => out.push(to_node<M>(detail, mut next))
+        .Stack(root, pages, _) => {
+            out.push(to_node<M>(root, mut next))
+            add_all<M>(pages, mut next, mut out)
+        }
+        .Tabs(_, _, _, page) => out.push(to_node<M>(page, mut next))
+        _ => ()
+    }
+}
+
+fn add_all<M>(kids: Vec<View<M>>, mut next: u64, mut out: Vec<Node>) {
+    for k in kids { out.push(to_node<M>(k, mut next)) }
+}
+
+/// The node for `v` with its styles, without what is under it.
+fn alone<M>(v: View<M>, id: u64) -> Node {
+    match v {
+        .With(inner, _) => alone<M>(inner, id)
+        .Styled(inner, styles) => {
+            let n = alone<M>(inner, id)
+            for s in styles { n.mods.push(modifier(s)) }
+            n
+        }
+        _ => own<M>(v, id)
+    }
+}
+
+/// What `.With` added to `v`. Its numbers come after those of `v`'s children.
+fn add_extras<M>(v: View<M>, mut next: u64, mut out: Vec<Node>) {
+    if v is .Styled(inner, _) { add_extras<M>(inner, mut next, mut out) }
+    if v is .With(inner, extras) {
+        add_extras<M>(inner, mut next, mut out)
+        for e in extras { out.push(extra_node<M>(e, mut next)) }
+    }
+}
+
+/// The node for a `v` with no styles or extras, without what is under it.
+fn own<M>(v: View<M>, id: u64) -> Node {
     match v {
         .Text(s) => labelled(id, move "text", s)
         .Symbol(name) => {
@@ -141,60 +197,32 @@ pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
             n.icon = icon.clone()
             n
         }
-        .Menu(label, items) => {
-            let n = parent<M>(id, move "menu", items, mut next)
-            n.text = label.clone()
-            n
-        }
-        .IconMenu(icon, label, items) => {
-            let n = parent<M>(id, move "menu", items, mut next)
-            n.text = label.clone()
+        .Menu(label, _) => labelled(id, move "menu", label)
+        .IconMenu(icon, label, _) => {
+            let n = labelled(id, move "menu", label)
             n.icon = icon.clone()
             n
         }
         .Spacer => node(id, move "spacer")
         .Divider => node(id, move "divider")
-        .Row(kids) => parent<M>(id, move "row", kids, mut next)
-        .Column(kids) => parent<M>(id, move "column", kids, mut next)
-        .List(items) => {
-            let n = node(id, move "list")
-            for item in items {
-                let child = to_node<M>(item.view, mut next)
-                child.key = .Some(item.key)
-                n.children.push(move child)
-            }
-            n
-        }
-        .Scroll(inner) => {
-            let n = node(id, move "scroll")
-            n.children.push(to_node<M>(inner, mut next))
-            n
-        }
-        .Form(kids) => parent<M>(id, move "form", kids, mut next)
-        .Section(title, kids) => {
-            let n = parent<M>(id, move "section", kids, mut next)
-            n.text = title.clone()
-            n
-        }
-        .Split(tabs, selected, _, detail) => {
+        .Row(_) => node(id, move "row")
+        .Column(_) => node(id, move "column")
+        .List(_) => node(id, move "list")
+        .Scroll(_) => node(id, move "scroll")
+        .Form(_) => node(id, move "form")
+        .Section(title, _) => labelled(id, move "section", title)
+        .Split(tabs, selected, _, _) => {
             let n = tabbed(id, move "split", tabs)
             if selected is .Some(i) { n.value = .Some(i.to_f64()) }
-            n.children.push(to_node<M>(detail, mut next))
             n
         }
-        .Stack(root, pages, _) => {
-            let n = node(id, move "stack")
-            n.children.push(to_node<M>(root, mut next))
-            for page in pages { n.children.push(to_node<M>(page, mut next)) }
-            n
-        }
-        .Tabs(tabs, selected, _, page) => {
+        .Stack(_, _, _) => node(id, move "stack")
+        .Tabs(tabs, selected, _, _) => {
             let n = tabbed(id, move "tabs", tabs)
             n.value = .Some(selected.to_f64())
-            n.children.push(to_node<M>(page, mut next))
             n
         }
-        .With(_, _) => node(id, move "text") // handled above
-        .Styled(_, _) => node(id, move "text") // handled above
+        .With(_, _) => node(id, move "text") // never asked
+        .Styled(_, _) => node(id, move "text") // never asked
     }
 }

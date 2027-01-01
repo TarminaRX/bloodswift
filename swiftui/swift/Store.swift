@@ -8,7 +8,7 @@ import Observation
 }
 
 /// Mirrors `frame` in `diff.blood`: the whole tree, or what changed in it.
-struct Frame: Decodable {
+struct Frame {
     /// Counts the frames. A patch fits only the tree of the frame before it.
     let rev: UInt64
     /// How many nodes the tree has afterwards.
@@ -18,7 +18,7 @@ struct Frame: Decodable {
 }
 
 /// The changes to one node, child `i` of its parent.
-struct Patch: Decodable {
+struct Patch {
     let i: Int
     /// Its new fields, without children.
     let set: Node?
@@ -31,7 +31,7 @@ struct Patch: Decodable {
 }
 
 /// Old children to keep, or a new one.
-struct Piece: Decodable {
+struct Piece {
     let from: Int?
     let count: Int?
     let node: Node?
@@ -223,7 +223,7 @@ final class Store {
     /// False if what Blood sent doesn't fit what is here.
     private func take(whole: Bool) -> Bool {
         guard turn(.view, whole ? 1 : 0) else { return true }
-        guard let frame = try? JSONDecoder().decode(Frame.self, from: Mail.outgoing) else {
+        guard let frame = Reader.frame(Mail.outgoing) else {
             precondition(!whole, "Blood sent a view that can't be read")
             return false
         }
@@ -245,7 +245,7 @@ final class Store {
     /// node in it is found under the id Blood gave it.
     func faithful() -> Bool {
         if stale { draw() }
-        guard turn(.view, 1), let frame = try? JSONDecoder().decode(Frame.self, from: Mail.outgoing),
+        guard turn(.view, 1), let frame = Reader.frame(Mail.outgoing),
               let all = frame.root else { return false }
         rev = frame.rev
         return String(describing: all.plain) == String(describing: root.plain) && numbered(all, [])

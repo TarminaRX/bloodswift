@@ -7,17 +7,6 @@ struct Mod {
     let args: [Double]
 }
 
-extension Mod: Decodable {
-    private enum Key: CodingKey { case name, text, args }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: Key.self)
-        name = try c.decode(String.self, forKey: .name)
-        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
-        args = try c.decodeIfPresent([Double].self, forKey: .args) ?? []
-    }
-}
-
 extension Node {
     func mod(_ name: String) -> Mod? { mods.last { $0.name == name } }
 

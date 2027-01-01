@@ -208,9 +208,8 @@ priv fn follow(mut t: std.Tape, steps: u64, mut seen: Vec<u64>) -> str {
     let rev: u64 = 0
     for step in 0..steps {
         for _ in 0..1 + t.pick(3) { change(mut t, mut spec, 3) }
-        let (next, count) = tree_of(spec)
-        let (want, _) = tree_of(spec)
-        let bytes = frame(mut sent, move next, count, rev + 1, t.pick(20) == 0)
+        let (want, count) = tree_of(spec)
+        let bytes = frame<Did>(mut sent, render(spec), rev + 1, t.pick(20) == 0)
         if bytes.len() == 0 {
             seen[0] += 1
         } else {
@@ -258,11 +257,8 @@ priv fn rows(count: u64) -> Vec<Item<Did>> {
 /// The patch from `a` to `b`.
 priv fn between(a: View<Did>, b: View<Did>) -> str {
     let sent: Option<Node> = .None
-    let at: u64 = 0
-    let _ = frame(mut sent, to_node<Did>(a, mut at), at, 1, false)
-    at = 0
-    let n = to_node<Did>(b, mut at)
-    let bytes = frame(mut sent, move n, at, 2, false)
+    let _ = frame<Did>(mut sent, a, 1, false)
+    let bytes = frame<Did>(mut sent, b, 2, false)
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
@@ -303,10 +299,9 @@ test "nothing is sent when nothing changed" {
 
 test "the same key twice keeps the first and numbers the rest apart" {
     let sent: Option<Node> = .None
-    let at: u64 = 0
     let items: Vec<Item<Did>> = []
     for key in [7u64, 7, std.u64.MAX, 7] { items.push(Item { key, view: .Text("$key") }) }
-    let bytes = frame(mut sent, to_node<Did>(.List(move items), mut at), at, 1, false)
+    let bytes = frame<Did>(mut sent, .List(move items), 1, false)
     let wire = std.json.decode<Wire>(std.text.from_utf8_lossy(bytes.view_of())) catch { std.json.Bad { .. } => Wire { rev: 0, count: 0 } }
     let .Some(root) = wire.root else { assert false }
     assert distinct(root.children)

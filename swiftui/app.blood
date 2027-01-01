@@ -88,9 +88,7 @@ pub fn App.turn<S: std.Storable, M: Message + std.Portable + std.Storable + std.
             let bytes = std.hot.with_box_mut<Inside<S, M>, std.bytes.Bytes>(a.raw, |mut i: Inside<S, M>| -> std.bytes.Bytes {
                 let first = std.mem.replace(mut i.first, .None)
                 if move first is .Some(m) { update(mut i.state, move m, mut i.cmds) }
-                let at: u64 = 0
-                let next = to_node<M>(view(i.state), mut at)
-                let out = frame(mut i.sent, move next, at, i.rev + 1, arg != 0)
+                let out = frame<M>(mut i.sent, view(i.state), i.rev + 1, arg != 0)
                 if out.len() > 0 { i.rev += 1 }
                 out
             })

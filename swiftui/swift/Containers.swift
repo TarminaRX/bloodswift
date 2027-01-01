@@ -174,7 +174,8 @@ struct Rows: View {
     /// 10,000 rows costs it several times what a lazy stack takes. So only a list that asks gets one.
     private var native: Bool {
         node.extras.contains { ["onDelete", "onMove", "selection", "onRefresh"].contains($0.kind) }
-            || node.children.contains { $0.extra("swipe") != nil }
+            // By index: `contains(where:)` copies every row, half a millisecond for 10,000.
+            || node.children.indices.contains { !node.children[$0].extras.isEmpty && node.children[$0].extra("swipe") != nil }
     }
 
     var body: some View {

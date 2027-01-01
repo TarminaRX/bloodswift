@@ -38,7 +38,7 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
 | `swiftui/view.blood`, `extra.blood`, `node.blood`, `style.blood` | The view tree, what `.With` adds, its JSON, styles |
 | `swiftui/diff.blood` | What to send Swift: the changes since the last tree |
-| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `NodeView`, `Extras` (what `.With` adds), `Containers` (lists, stacks, tabs), `Style`, `Commands`, `Http`, `Socket` |
+| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `Wire` (reads Blood's JSON), `NodeView`, `Extras` (what `.With` adds), `Containers` (lists, stacks, tabs), `Style`, `Commands`, `Http`, `Socket` |
 | `testing/` | The test kit, `swiftui.testing`. `screen.blood` alone knows node kinds; teach it new controls |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
@@ -50,7 +50,7 @@ control again by its path (`Node.at`), since Blood can change the screen before 
 sending an event, take the node from `store.now.at(path)`: it draws what is pending, and only `at` gives
 a current `id`.
 
-Comparing and patching take a `Node` whole, so a new field needs `Eq` and nothing else. Two property
+Comparing and patching take a `Node` whole, so a new field needs `Eq` in Blood and a line in `Wire.swift`. Two property
 tests in `diff_tests.blood` hold Swift's tree to the view: one in Blood alone, which shrinks, and one
 through the real `Store`.
 

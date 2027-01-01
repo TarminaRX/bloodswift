@@ -255,10 +255,10 @@ You'll need an Apple ID configured in **Xcode → Settings → Accounts** with a
 
 ### Performance & layout
 
-- **Full-tree rebuild on each turn.** Blood rebuilds and diffs the entire view tree on every state change. At 10,000 rows, that takes ~5 ms on an M5, with SwiftUI taking roughly another 5 ms.
+- **The whole view is rebuilt on each turn.** Blood calls `view` and holds the result against what Swift has. At 10,000 rows, that takes ~2 ms on an M5, with SwiftUI taking ~1.2 ms more.
 - **Interactive lists use SwiftUI's `List`.** Plain lists are lightweight, but lists with `.OnDelete`, `.OnMove`, `.Selection`, `.OnRefresh`, or `.Swipe` delegate to SwiftUI's native `List` — at 10,000 rows, expect ~80 ms CPU per change and ~500 ms longer open time. Interactive lists ignore `.Spacing` and require an explicit `.Height` inside `.Scroll` or `.Form`.
 - **Lists take full available width.** Rows align to the leading edge unless directed otherwise with `.Align`.
-- **Only lists are lazy.** Putting 10,000 children directly in a `.Column` or `.Form` materializes all of them eagerly.
+- **Use `.List` for anything long.** It builds only the rows in sight. `.Column` and `.Form` build all their children, which is what lets a column size itself to its content.
 - **60 Hz ceiling on busy streams.** High-frequency streams redraw at most 60 times per second; Wikipedia's live edit firehose still uses ~13–18% of one M5 core.
 
 ### Networking & runtime

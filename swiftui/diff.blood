@@ -1,30 +1,201 @@
 /// What Swift is sent to keep its tree equal to the view: everything once, then only what changed.
-/// Nodes are compared and written whole, so a new field of [[Node]] needs nothing here.
+/// Nodes are compared and written whole, so a new field of [[Node]] needs nothing here, only a line in
+/// `Wire.swift`.
 namespace swiftui
 
-/// The bytes that take Swift from `sent` to `next`, or to all of `next` if `full` or nothing was sent.
-/// `sent` becomes `next`. Empty if Swift has it already. `count` is how many nodes `next` has.
-fn frame(mut sent: Option<Node>, move next: Node, count: u64, rev: u64, full: bool) -> std.bytes.Bytes {
+/// The bytes that take Swift from `sent` to `v`, or to all of `v` if `full` or nothing was sent. `sent`
+/// becomes the tree of `v`. Empty if Swift has it already.
+///
+/// No second tree is built to compare with: each view is held against the node Swift has, and only what
+/// is new is made. Most of a screen is as it was, so most of a turn is this comparison.
+fn frame<M>(mut sent: Option<Node>, v: View<M>, rev: u64, full: bool) -> std.bytes.Bytes {
+    let count: u64 = 0
+    let body = std.bytes.Bytes.new()
+    let before = std.mem.replace(mut sent, .None)
+    match move before {
+        .Some(tree) if !full => {
+            body.push_str(",\"patch\":")
+            if !revise<M>(v, mut tree, 0, mut count, mut body) { body.truncate(0) }
+            sent = .Some(move tree)
+        }
+        _ => {
+            let tree = to_node<M>(v, mut count)
+            unique(mut tree)
+            body.push_str(",\"root\":")
+            body.push_str(std.json.encode<Node>(tree))
+            sent = .Some(move tree)
+        }
+    }
     let out = std.bytes.Bytes.new()
+    if body.len() == 0 { return out }
     out.push_str("{\"rev\":")
     out.push_u64(rev)
     out.push_str(",\"count\":")
     out.push_u64(count)
-    let before = std.mem.replace(mut sent, .None)
-    match move before {
-        .Some(old) if !full => {
-            out.push_str(",\"patch\":")
-            if diff(mut old, mut next, 0, mut out) { out.push_byte('}') } else { out.truncate(0) }
-        }
-        _ => {
-            unique(mut next)
-            out.push_str(",\"root\":")
-            out.push_str(std.json.encode<Node>(next))
-            out.push_byte('}')
-        }
-    }
-    sent = .Some(move next)
+    out.push_bytes(body.view_of())
+    out.push_byte('}')
     out
+}
+
+/// Turns `old`, child `i` of its parent, into `v`, and writes how. False if they are alike.
+fn revise<M>(v: View<M>, mut old: Node, i: u64, mut next: u64, mut out: std.bytes.Bytes) -> bool {
+    let new = alone<M>(v, next)
+    new.key = old.key
+    if new.kind != old.kind {
+        let whole = to_node<M>(v, mut next)
+        whole.key = old.key
+        let changed = diff(mut old, mut whole, i, mut out)
+        old = move whole
+        return changed
+    }
+    next += 1
+    let mark = out.len()
+    out.push_str("{\"i\":")
+    out.push_u64(i)
+    let changed = false
+    if !same_fields(mut old, mut new) {
+        out.push_str(",\"set\":")
+        out.push_str(std.json.encode<Node>(new))
+        new.children = std.mem.take(mut old.children)
+        new.extras = std.mem.take(mut old.extras)
+        old = move new
+        changed = true
+    }
+    if revise_kids<M>(v, mut old.children, mut next, mut out) { changed = true }
+    let extras: Vec<Node> = []
+    add_extras<M>(v, mut next, mut extras)
+    if !extras.is_empty() || !old.extras.is_empty() {
+        // What `.With` added is a second list, patched the same way.
+        let more = out.len()
+        out.push_str(",\"more\":[{\"i\":0")
+        if diff_list(mut old.extras, mut extras, mut out) {
+            out.push_str("}]")
+            changed = true
+        } else {
+            out.truncate(more)
+        }
+        old.extras = move extras
+    }
+    if changed { out.push_byte('}') } else { out.truncate(mark) }
+    changed
+}
+
+/// The same for the nodes under `v`. `old` belongs to a node of the same kind.
+fn revise_kids<M>(v: View<M>, mut old: Vec<Node>, mut next: u64, mut out: std.bytes.Bytes) -> bool {
+    match v {
+        .With(inner, _) => revise_kids<M>(inner, mut old, mut next, mut out)
+        .Styled(inner, _) => revise_kids<M>(inner, mut old, mut next, mut out)
+        .Menu(_, kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .IconMenu(_, _, kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .Row(kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .Column(kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .Form(kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .Section(_, kids) => revise_all<M>(kids, mut old, mut next, mut out)
+        .List(items) => revise_rows<M>(items, mut old, mut next, mut out)
+        .Scroll(inner) => revise_one<M>(inner, mut old, mut next, mut out)
+        .Split(_, _, _, detail) => revise_one<M>(detail, mut old, mut next, mut out)
+        .Tabs(_, _, _, page) => revise_one<M>(page, mut old, mut next, mut out)
+        .Stack(root, pages, _) => {
+            let kids = Kids.same()
+            if pages.len() + 1 != old.len() {
+                let heads: Vec<Node> = [alone<M>(root, 0)]
+                for page in pages { heads.push(alone<M>(page, 0)) }
+                kids = Kids.of(old, move heads)
+            }
+            revise_at<M>(root, 0, mut kids, mut old, mut next, mut out)
+            for j in 0..pages.len() { revise_at<M>(pages[j], j + 1, mut kids, mut old, mut next, mut out) }
+            kids.finish(mut old, mut out)
+        }
+        _ => false
+    }
+}
+
+fn revise_all<M>(views: Vec<View<M>>, mut old: Vec<Node>, mut next: u64, mut out: std.bytes.Bytes) -> bool {
+    let kids = Kids.same()
+    if views.len() != old.len() {
+        let heads: Vec<Node> = []
+        for v in views { heads.push(alone<M>(v, 0)) }
+        kids = Kids.of(old, move heads)
+    }
+    for j in 0..views.len() { revise_at<M>(views[j], j, mut kids, mut old, mut next, mut out) }
+    kids.finish(mut old, mut out)
+}
+
+fn revise_rows<M>(items: Vec<Item<M>>, mut old: Vec<Node>, mut next: u64, mut out: std.bytes.Bytes) -> bool {
+    let kids = Kids.same()
+    if !keys_match<M>(items, old) {
+        let heads: Vec<Node> = []
+        for item in items {
+            let head = node(0, move "")
+            head.key = .Some(item.key)
+            heads.push(move head)
+        }
+        kids = Kids.of(old, move heads)
+    }
+    for j in 0..items.len() { revise_at<M>(items[j].view, j, mut kids, mut old, mut next, mut out) }
+    kids.finish(mut old, mut out)
+}
+
+fn revise_one<M>(v: View<M>, mut old: Vec<Node>, mut next: u64, mut out: std.bytes.Bytes) -> bool {
+    let kids = Kids.same()
+    revise_at<M>(v, 0, mut kids, mut old, mut next, mut out)
+    kids.finish(mut old, mut out)
+}
+
+priv fn keys_match<M>(items: Vec<Item<M>>, old: Vec<Node>) -> bool {
+    if items.len() != old.len() { return false }
+    for j in 0..items.len() {
+        if old[j].key != .Some(items[j].key) { return false }
+    }
+    true
+}
+
+/// How a node's new children come from its old ones. `from` is what [[matches]] says, `heads` what it was
+/// told: the new children's keys and kinds. `made` is them in full, unless each stays in its own place.
+struct Kids { from: Option<Vec<Option<u64>>>, heads: Vec<Node>, made: Vec<Node> = [], changed: bool = false }
+
+/// Each child carries on from the one in its place.
+fn Kids.same() -> Kids { Kids { from: .None, heads: [] } }
+
+fn Kids.of(old: Vec<Node>, move heads: Vec<Node>) -> Kids {
+    let from = matches(old, mut heads)
+    Kids { from, heads }
+}
+
+/// Revises the old child that becomes child `j`, or makes that one new.
+fn revise_at<M>(v: View<M>, j: u64, mut kids: Kids, mut old: Vec<Node>, mut next: u64, mut out: std.bytes.Bytes) {
+    let mark = out.len()
+    out.push_str(if kids.changed { "," } else { ",\"sub\":[" })
+    let changed = false
+    if kids.from is .Some(from) {
+        if from[j] is .Some(at) {
+            let kept = std.mem.replace(mut old[at], node(0, move ""))
+            changed = revise<M>(v, mut kept, j, mut next, mut out)
+            kids.made.push(move kept)
+        } else {
+            let fresh = to_node<M>(v, mut next)
+            fresh.key = kids.heads[j].key
+            kids.made.push(move fresh)
+        }
+    } else {
+        changed = revise<M>(v, mut old[j], j, mut next, mut out)
+    }
+    if changed { kids.changed = true } else { out.truncate(mark) }
+}
+
+/// Writes which old children were kept and the new ones in full, and makes `old` the new children. True
+/// if anything was written since the first.
+fn Kids.finish(move kids: Kids, mut old: Vec<Node>, mut out: std.bytes.Bytes) -> bool {
+    if kids.changed { out.push_byte(']') }
+    let Kids { from, heads: _, made, changed } = move kids
+    let .Some(from) = move from else { return changed }
+    out.push_str(",\"was\":")
+    out.push_u64(old.len())
+    out.push_str(",\"kids\":[")
+    pieces(from, mut made, mut out)
+    out.push_byte(']')
+    old = move made
+    true
 }
 
 /// Writes what turns `old` into `new`, child `i` of its parent, or nothing if they are alike. Both are

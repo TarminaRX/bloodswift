@@ -23,41 +23,6 @@ struct Node {
     var size = 1
 }
 
-// In an extension, so the memberwise initializer stays.
-extension Node: Decodable {
-    private enum Key: CodingKey { case id, key, kind, text, prompt, on, value, children, icon, args, options, icons, mods, extras }
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: Key.self)
-        let id = try c.decode(UInt64.self, forKey: .id)
-        var (key, on, value) = (id, false, -1.0)
-        var (kind, text, prompt, icon) = ("", "", "", "")
-        var (children, args, mods) = ([Node](), [Double](), [Mod]())
-        var (options, icons, extras) = ([String](), [String](), [Node]())
-        // Reading only the keys that are there is quicker than probing for every one on every node.
-        for k in c.allKeys {
-            switch k {
-            case .id: break
-            case .key: key = try c.decode(UInt64.self, forKey: k)
-            case .kind: kind = try c.decode(String.self, forKey: k)
-            case .text: text = try c.decode(String.self, forKey: k)
-            case .prompt: prompt = try c.decode(String.self, forKey: k)
-            case .on: on = try c.decode(Bool.self, forKey: k)
-            case .value: value = try c.decode(Double.self, forKey: k)
-            case .children: children = try c.decode([Node].self, forKey: k)
-            case .icon: icon = try c.decode(String.self, forKey: k)
-            case .args: args = try c.decode([Double].self, forKey: k)
-            case .options: options = try c.decode([String].self, forKey: k)
-            case .icons: icons = try c.decode([String].self, forKey: k)
-            case .mods: mods = try c.decode([Mod].self, forKey: k)
-            case .extras: extras = try c.decode([Node].self, forKey: k)
-            }
-        }
-        self.init(id: id, key: key, kind: kind, text: text, prompt: prompt, on: on, value: value, children: children,
-                  icon: icon, args: args, options: options, icons: icons, mods: mods, extras: extras)
-    }
-}
-
 /// One step down the tree: to a child, or to what a `.With` added.
 enum Step: Hashable { case child(UInt64), extra(Int) }
 
