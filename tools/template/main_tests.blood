@@ -7,5 +7,5 @@ test "greets by name" {
     let ui = swiftui.testing.open(start(), update)
     ui.type("Your name", "Ada")
     ui.click("Greet")
-    assert ui.sees("Hello, Ada!")
+    ui.expect("Hello, Ada!")
 }

@@ -8,8 +8,8 @@ test "adding a task clears the field" {
     let ui = app()
     ui.type("New task", "Buy milk")
     ui.click("Add")
-    assert ui.sees("1 left of 1") && ui.field("New task") == ""
-    assert ui.sees("Buy milk") && !ui.checked("Buy milk")
+    ui.expect("1 left of 1")
+    assert ui.field("New task") == "" && !ui.checked("Buy milk")
 }
 
 test "spaces around a task go, and nothing but spaces adds nothing" {

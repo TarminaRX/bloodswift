@@ -9,7 +9,8 @@ test "adding a task clears the field" {
     let ui = swiftui.testing.open(start(), update)
     ui.type("New task", "Buy milk")
     ui.click("Add")
-    assert ui.sees("1 left of 1") && ui.field("New task") == ""
+    ui.expect("1 left of 1")
+    assert ui.field("New task") == ""
 }
 ```
 
@@ -29,7 +30,7 @@ says Download. If that doesn't tell them apart, `"Delete #2"` is the second.
 
 | Act | Look |
 |---|---|
-| `click` `toggle` `type` `pick` | `sees` (a whole text), `mentions` (part of one) |
+| `click` `toggle` `type` `pick` | `expect` (fails with the screen unless a whole text is there), `sees` (the same, as a yes or no), `mentions` (part of one) |
 | `drag` (slider), `increase` `decrease` (stepper) | `field` `checked` `number` `selected` |
 | `back` (leave a sidebar page) | `has` `enabled`, `screen` (all of it, as text) |
 

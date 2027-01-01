@@ -104,6 +104,12 @@ pub fn Ui.sees<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std
     ui.page().says(text, false)
 }
 
+/// Fails the test unless [[Ui.sees]] `text`, and then says what is on screen instead. Inside `assert`,
+/// `sees` can only say that it was false.
+pub fn Ui.expect<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, text: str) needs { std.test.Asserts } {
+    if !ui.sees(text) { ui.broke("expected to see \"$text\"") }
+}
+
 /// Like [[Ui.sees]], for part of a text.
 pub fn Ui.mentions<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, part: str) -> bool {
     ui.page().says(part, true)
