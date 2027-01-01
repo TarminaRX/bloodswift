@@ -1,98 +1,80 @@
-/// A small view tree, the JSON Swift draws it from, and the way back from a UI event to a message.
+/// A small view tree, and the way back from a UI event to a message.
 namespace swiftui
 
 /// What the app wants on screen. `M` is the app's own message type.
 pub enum View<M> {
     Text(str)
+    /// An SF Symbol, by name.
+    Symbol(str)
+    /// An image file, by path. It scales to fit; size it with `.Width` or `.Height`.
+    Image(str)
     Button(str, M)
+    /// An SF Symbol to click, and what VoiceOver calls it.
+    IconButton(str, str, M)
     Toggle(str, bool, M)
+    /// Prompt, text, and the message for new text.
     Field(str, str, fn(move str) -> M)
-    Slider(f64, fn(f64) -> M)
+    SecureField(str, str, fn(move str) -> M)
+    /// Text on several lines.
+    TextEditor(str, fn(move str) -> M)
+    Slider(f64, Range, fn(f64) -> M)
+    /// Label, value, range, and the message for a new value.
+    Stepper(str, f64, Range, fn(f64) -> M)
+    /// Label, choices, the chosen index, and the message for a new one.
+    Picker(str, Vec<str>, u64, fn(u64) -> M)
+    /// How far along, from 0 to 1, or a spinner for `.None`.
+    Progress(Option<f64>)
+    /// Pushes its neighbours apart.
+    Spacer
+    Divider
     Row(Vec<View<M>>)
     Column(Vec<View<M>>)
-    /// Children with stable keys, so SwiftUI can tell a moved row from a new one.
+    /// A scrolling column of children with stable keys, so SwiftUI can tell a moved row from a new one.
     List(Vec<Item<M>>)
+    Scroll(View<M>)
+    /// Grouped settings-style rows, usually of sections. It scrolls by itself.
+    Form(Vec<View<M>>)
+    /// A titled group inside a form.
+    Section(str, Vec<View<M>>)
+    /// A sidebar and a detail view: tabs, the selected one, the message for a new selection, and the
+    /// view for it. A narrow screen shows the sidebar alone while nothing is selected.
+    Split(Vec<Tab>, Option<u64>, fn(move Option<u64>) -> M, View<M>)
+    /// A view with styles. See [[Style]].
+    Styled(View<M>, Vec<Style>)
 }
 
 pub struct Item<M> { key: u64, view: View<M> }
 
-/// One node as Swift reads it. `id` is the node's place in a depth-first walk.
-@derive(std.Json)
-pub struct Node { id: u64, key: u64, kind: str, text: str, prompt: str, on: bool, value: f64, children: Vec<Node> }
+/// A sidebar row. An empty `icon` shows the title alone.
+pub struct Tab { title: str, icon: str = "" }
 
-/// What Swift sends when the user touches node `id`.
-@derive(std.Json)
-pub struct Event { id: u64, text: str, value: f64 }
+/// The values a slider or stepper can take. A `step` of 0 is smooth for a slider and 1 for a stepper.
+@derive(Copy)
+pub struct Range { min: f64, max: f64, step: f64 = 0.0 }
 
-priv fn node(id: u64, move kind: str) -> Node {
-    Node { id, key: id, kind, text: "", prompt: "", on: false, value: 0.0, children: [] }
-}
-
-/// Numbers and flattens `v` for Swift.
-pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
-    let id = next
-    next += 1
-    match v {
-        .Text(s) => {
-            let n = node(id, move "text")
-            n.text = s.clone()
-            n
-        }
-        .Button(label, _) => {
-            let n = node(id, move "button")
-            n.text = label.clone()
-            n
-        }
-        .Toggle(label, on, _) => {
-            let n = node(id, move "toggle")
-            n.text = label.clone()
-            n.on = on
-            n
-        }
-        .Field(prompt, text, _) => {
-            let n = node(id, move "field")
-            n.prompt = prompt.clone()
-            n.text = text.clone()
-            n
-        }
-        .Slider(value, _) => {
-            let n = node(id, move "slider")
-            n.value = value
-            n
-        }
-        .Row(kids) => {
-            let n = node(id, move "row")
-            for k in kids { n.children.push(to_node<M>(k, mut next)) }
-            n
-        }
-        .Column(kids) => {
-            let n = node(id, move "column")
-            for k in kids { n.children.push(to_node<M>(k, mut next)) }
-            n
-        }
-        .List(items) => {
-            let n = node(id, move "list")
-            for item in items {
-                let child = to_node<M>(item.view, mut next)
-                child.key = item.key
-                n.children.push(move child)
-            }
-            n
-        }
-    }
-}
-
-/// The message node `ev.id` sends, found by the same walk as [[to_node]]. Consumes the view, so the
-/// message moves out without a copy.
+/// The message node `ev.id` sends, found by the same walk as [[to_node]]. Call with `next` at 0.
+/// Consumes the view, so the message moves out without a copy.
 pub fn message<M>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
     let here = next == ev.id
-    next += 1
+    if !(v is .Styled(_, _)) { next += 1 }
     match move v {
         .Text(_) => .None
+        .Symbol(_) => .None
+        .Image(_) => .None
         .Button(_, m) => if here { .Some(m) } else { .None }
+        .IconButton(_, _, m) => if here { .Some(m) } else { .None }
         .Toggle(_, _, m) => if here { .Some(m) } else { .None }
         .Field(_, _, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
-        .Slider(_, f) => if here { .Some(f(ev.value)) } else { .None }
+        .SecureField(_, _, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
+        .TextEditor(_, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
+        .Slider(_, _, f) => if here { .Some(f(ev.value)) } else { .None }
+        .Stepper(_, _, _, f) => if here { .Some(f(ev.value)) } else { .None }
+        .Picker(_, options, _, f) => {
+            if here && index(ev.value, options.len()) is .Some(i) { .Some(f(i)) } else { .None }
+        }
+        .Progress(_) => .None
+        .Spacer => .None
+        .Divider => .None
         .Row(kids) => first<M>(move kids, ev, mut next)
         .Column(kids) => first<M>(move kids, ev, mut next)
         .List(items) => {
@@ -103,7 +85,22 @@ pub fn message<M>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
             }
             first<M>(move kids, ev, mut next)
         }
+        .Scroll(inner) => message<M>(move inner, ev, mut next)
+        .Form(kids) => first<M>(move kids, ev, mut next)
+        .Section(_, kids) => first<M>(move kids, ev, mut next)
+        // A negative value means the selection was cleared.
+        .Split(tabs, _, f, detail) => {
+            if !here { return message<M>(move detail, ev, mut next) }
+            if ev.value < 0.0 { return .Some(f(move Option<u64>.None)) }
+            if index(ev.value, tabs.len()) is .Some(i) { .Some(f(move Option<u64>.Some(i))) } else { .None }
+        }
+        .Styled(inner, _) => message<M>(move inner, ev, mut next)
     }
+}
+
+/// `value` as a position in a list of `len`, if it is one.
+priv fn index(value: f64, len: u64) -> Option<u64> {
+    if value >= 0.0 && value < len.to_f64() { .Some(value.to_u64()) } else { .None }
 }
 
 priv fn first<M>(move kids: Vec<View<M>>, ev: Event, mut next: u64) -> Option<M> {

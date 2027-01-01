@@ -53,7 +53,7 @@ pub fn view(s: State) -> swiftui.View<Msg> {
         .Text("$left left of ${s.tasks.len()}"),
         .Row([.Field("New task", s.draft.clone(), draft), .Button("Add", .Add)]),
         .List(move rows),
-        .Row([.Text("Size ${s.size.to_u64()}"), .Slider(s.size, size)]),
+        .Row([.Text("Size ${s.size.to_u64()}"), .Slider(s.size, .{ min: 10.0, max: 30.0 }, size)]),
     ])
 }
 

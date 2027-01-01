@@ -1,0 +1,7 @@
+/// Every view and style of the `swiftui` package.
+Package {
+    name: "gallery"
+    entry: "gallery.main"
+    deps: [Dep { name: "swiftui", allow_ffi: true }]
+    ffi: Ffi { symbols: ["gallery_*"] }
+}
