@@ -14,7 +14,7 @@ Blood is pre-alpha, and so is this.
 | Package | What it does | iPhone |
 |---|---|---|
 | [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, HTTP GET | yes |
-| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | not yet |
+| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
 | [`security/`](security) | Keychain passwords, secure random bytes | not yet |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
 
@@ -26,7 +26,7 @@ Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
 ./build.sh                  # builds everything; run it before `blood test`
 examples/gallery/gallery    # every view and style
 examples/clock/clock        # a timer, background work and a web request
-examples/todo/todo          # a to-do list
+examples/todo/todo          # a to-do list that remembers its tasks
 examples/dialog/dialog      # alerts and file panels from a SwiftUI app
 examples/desktop/desktop    # AppKit from the command line
 examples/sysinfo/demo       # Foundation and the keychain
@@ -36,7 +36,8 @@ examples/frameworks/demo    # Metal, Accelerate and CryptoKit, called directly
 ## Writing an app
 
 An app is a state, a message type, and two functions: `update` changes the state, `view` describes the
-screen. [`examples/todo/main.blood`](examples/todo/main.blood) is a whole app in under 80 lines.
+screen. [`examples/todo/main.blood`](examples/todo/main.blood) is a whole app in about 90
+lines, and [`store.blood`](examples/todo/store.blood) beside it saves the list.
 
 ```blood
 pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {

@@ -1,0 +1,30 @@
+/// Keeps the to-do list between launches, in `UserDefaults`.
+namespace todo
+
+priv const KEY: str = "state"
+/// Where a saved list goes if this version can't read it, rather than being overwritten.
+priv const UNREADABLE: str = "unreadable"
+
+/// The settings the list is kept in. A plain Mac program has no bundle id to keep its own under, so
+/// this names one. On the iPhone that is the app's own id, which Apple refuses as a suite name.
+pub fn open_store() -> foundation.Defaults needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    match foundation.Defaults.suite("dev.bloodswift.todo") {
+        .Some(d) => d
+        .None => foundation.Defaults.standard()
+    }
+}
+
+pub fn save(d: foundation.Defaults, s: State) needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    d.set_str(KEY, std.json.encode<State>(s))
+}
+
+/// The saved list, or an empty one.
+pub fn load(d: foundation.Defaults) -> State needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let .Some(json) = d.get_str(KEY) else { return start() }
+    try { std.json.decode<State>(json)? } catch {
+        std.json.Bad { .. } => {
+            d.set_str(UNREADABLE, json)
+            start()
+        }
+    }
+}

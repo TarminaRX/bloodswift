@@ -1,5 +1,13 @@
 namespace todo
 
+/// The app's callback without the saving, so a test can't touch the user's own list.
+@c_fn("todo_test_call")
+pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
+
+priv extern service TestSys {
+    @c_symbol("todo_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
 priv fn add(mut s: State, move title: str) {
     let cmds = swiftui.Cmds.new<Msg>()
     update(mut s, .Draft(title), mut cmds)
@@ -65,13 +73,45 @@ test "Swift round trips reach Blood state at 0 and 500 tasks" {
         let at = tree(s)
         let slider = at.children[3].children[1].id
         let app = swiftui.open<State, Msg>(move s, swiftui.Cmds.new<Msg>())
-        provide { std.sys.Host, swiftui.Sys, Callbacks } {
-            let ns = swiftui.bench(app, Callbacks.call(), slider, 200)
+        provide { std.sys.Host, swiftui.Sys, TestSys } {
+            let ns = swiftui.bench(app, TestSys.call(), slider, 200)
             std.sys.Stdio.eprintln("$size tasks: ${ns / 1000} us per event")
         }
         // The last event of 200 carries 10 + 199 % 20.
         let after = std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state
         assert after.size == 29.0
         assert after.tasks.len() == size
+    }
+}
+
+/// Saves, reloads and breaks a list in `d`, returning what went wrong first. It returns rather than
+/// asserts so the caller can still clean up.
+priv fn exercise_store(d: foundation.Defaults) -> str needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if !load(d).tasks.is_empty() { return "not empty at first" }
+    let s = start()
+    add(mut s, move "Buy milk 🥛 \"now\"")
+    add(mut s, move "b")
+    let _ = click(mut s, "b")
+    let _ = send(mut s, swiftui.Event { id: 3, text: "half typed", value: 0.0 })
+    save(d, s)
+    let back = load(d)
+    if std.json.encode<State>(back) != std.json.encode<State>(s) { return "came back different" }
+    // A new task must not reuse a key.
+    add(mut back, move "c")
+    if back.tasks[2].key != 3 { return "key reused" }
+    d.set_str("state", "{broken")
+    if !load(d).tasks.is_empty() { return "broken list loaded" }
+    if d.get_str("unreadable") != .Some("{broken") { return "broken list lost" }
+    ""
+}
+
+test "the list survives a restart, and one that can't be read is kept aside" {
+    provide { foundation.Live } {
+        let .Some(d) = foundation.Defaults.suite("dev.bloodswift.tests.todo") else { assert false }
+        let failed = exercise_store(d)
+        d.remove("state")
+        d.remove("unreadable")
+        d.close()
+        assert failed == ""
     }
 }
