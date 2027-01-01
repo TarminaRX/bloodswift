@@ -63,6 +63,23 @@ test "a cancelled timer stays silent and tells Swift to stop it" {
     assert c.take_requests().is_empty()
 }
 
+test "only the latest in a slot is heard" {
+    let c = Cmds.new<Probe>()
+    let slot: u64 = 0
+    c.latest(mut slot, c.get("http://example.invalid/a", .Page))
+    let first = slot
+    assert c.take_requests().len() == 1
+    c.latest(mut slot, c.get("http://example.invalid/ab", .Page))
+    let requests = c.take_requests()
+    assert requests.len() == 2 && requests[0].id == slot && requests[1].kind == "cancel" && requests[1].id == first
+    // The first one's answer was already on its way.
+    assert c.deliver(Delivery { id: first, status: 200 }, []).is_none()
+    assert c.deliver(Delivery { id: slot, status: 200 }, []) is .Some(.Status(200))
+    // What has finished needs no stopping.
+    c.latest(mut slot, c.after(5, .Ring))
+    assert c.take_requests().len() == 1
+}
+
 test "a job's result comes back, unless it was cancelled" {
     let c = Cmds.new<Probe>()
     let id = c.run(.Twice(21))

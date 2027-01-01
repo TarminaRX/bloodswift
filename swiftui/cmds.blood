@@ -234,6 +234,17 @@ pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
     }
 }
 
+/// Lets only the newest count: [[Cmds.cancel]]s the command `slot` holds, and keeps `id` there instead.
+/// For a search as the user types, or a timer that starts over:
+///
+/// ```blood
+/// cmds.latest(mut s.search, cmds.get(url, .Found(.Pending)))
+/// ```
+pub fn Cmds.latest<M>(mut c: Cmds<M>, mut slot: u64, id: u64) {
+    c.cancel(slot)
+    slot = id
+}
+
 /// Hands over the requests made since the last call.
 pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
     let out: Vec<Request> = []

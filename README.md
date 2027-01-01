@@ -104,8 +104,7 @@ Here is a minimal timer. For a complete ~90-line persisted app, see [`examples/t
 pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
     match move msg {
         .Start => {
-            cmds.cancel(s.timer) // cancel any in-flight timer first
-            s.timer = cmds.after(1000, .Tick)
+            cmds.latest(mut s.timer, cmds.after(1000, .Tick)) // replaces the one still running
         }
         .Tick => {
             s.seconds += 1
@@ -140,6 +139,12 @@ let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path, progress: true }, .
 let _ = cmds.fetch(swiftui.HttpRequest { url, stream: true }, .Listening)                    // .Part, then .Reply
 s.socket = cmds.connect(swiftui.SocketRequest { url, reconnect: true }, .Talking)            // .Opened, .Text, .Lost
 let _ = cmds.send(s.socket, "hello")
+```
+
+`cmds.latest` keeps only the newest: it cancels what the slot held, so a slow old reply never lands on top of a new one.
+
+```blood
+cmds.latest(mut s.search, cmds.get(url, .Found)) // s.search: u64 in the state, 0 to start with
 ```
 
 `swiftui.Sse` parses streamed chunks into Server-Sent Events. All networking runs through Apple's `URLSession` rather than Blood's built-in `http` package (whose TLS implementation is unaudited).

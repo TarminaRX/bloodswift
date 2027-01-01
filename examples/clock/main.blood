@@ -61,10 +61,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             update(mut s, .Start, mut cmds)
             update(mut s, .Fetch, mut cmds)
         }
-        .Start => {
-            cmds.cancel(s.timer)
-            s.timer = cmds.after(1000, .Tick)
-        }
+        .Start => cmds.latest(mut s.timer, cmds.after(1000, .Tick))
         .Stop => {
             cmds.cancel(s.timer)
             s.timer = 0
@@ -83,10 +80,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         }
         .Address(text) => s.address = text
         .Fetch => {
-            // Only the latest fetch counts.
-            cmds.cancel(s.fetch)
             s.page = "Fetching..."
-            s.fetch = cmds.get(s.address, .Fetched(.Pending))
+            cmds.latest(mut s.fetch, cmds.get(s.address, .Fetched(.Pending)))
         }
         .Fetched(response) => {
             s.fetch = 0

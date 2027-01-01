@@ -1,0 +1,51 @@
+/// Lists whose rows share a key, which the kit finds without being asked.
+namespace swiftui.testing
+
+/// Names rows by how many there are, so a new one can take the key of one still there.
+pub struct Shop { rows: Vec<(u64, str)> }
+
+@derive(swiftui.Message, Show)
+pub enum Shopping {
+    Add
+    Remove(u64)
+}
+
+priv fn shop(mut s: Shop, move msg: Shopping, mut _cmds: swiftui.Cmds<Shopping>) {
+    match move msg {
+        .Add => s.rows.push((s.rows.len(), "Item ${s.rows.len()}"))
+        .Remove(key) => s.rows = s.rows.filter { r => r.0 != key }
+    }
+}
+
+priv fn shelves(s: Shop) -> swiftui.View<Shopping> {
+    let items: Vec<swiftui.Item<Shopping>> = []
+    for r in s.rows { items.push(swiftui.Item { key: r.0, view: .Text(r.1.clone()) }) }
+    .Column([.Button("Add", .Add), .With(.List(move items), [.OnDelete({ key => .Remove(key) })])])
+}
+
+impl App<Shopping> for Shop { fn draw(s: Shop) -> swiftui.View<Shopping> { shelves(s) } }
+
+priv fn shopping(rows: Vec<(u64, str)>) -> Ui<Shop, Shopping> { open(Shop { rows: rows.clone() }, shop) }
+
+test "two rows with one key are found and named" {
+    let ui = shopping([(1, "Milk"), (2, "Eggs")])
+    ui.delete("Milk")
+    ui.click("Add")
+    assert ui.page().clash.is_none()
+    let ui = shopping([(7, "Milk"), (7, "Eggs")])
+    assert ui.scene().ends_with("\nIn one list: \"Milk\" and \"Eggs\" both have the key 7")
+}
+
+test "two lists can use the same keys" {
+    let one = node(1, "list", "", [node(2, "text", "Milk")])
+    let other = node(3, "list", "", [node(4, "text", "Eggs")])
+    assert read(node(0, "column", "", [one, other])).clash.is_none()
+}
+
+test "random users and the checker find it with no rules given" {
+    let found = shopping([]).try_fuzz([], { mut s, move m, mut c => shop(mut s, move m, mut c) })
+    let .Some(f) = found else { assert false }
+    assert f.rule == "every row of a list has a key of its own"
+    let .Err(.Broken(f)) = shopping([]).try_prove([], { s, _ => "${s.rows}" }) else { assert false }
+    assert f.actions.len() == 4 && f.scene.contains("both have the key 1")
+}

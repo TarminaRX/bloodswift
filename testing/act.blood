@@ -584,6 +584,7 @@ pub fn Ui.act<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
     update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
 ) needs { std.test.Asserts } {
     if ui.attempt(action, update) is .Some(why) { ui.broke(why) }
+    ui.check_keys()
 }
 
 fn Ui.go<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
@@ -619,6 +620,7 @@ pub fn Ui.launch_with<S: App<M> + std.Storable + std.Clone, M: swiftui.Message +
     ui.before = ui.state.clone()
     ui.turn(move msg, update)
     if ui.settle_jobs(update) is .Some(why) { ui.broke(why) }
+    ui.check_keys()
 }
 
 /// Presses a button, a sidebar title or a toggle.

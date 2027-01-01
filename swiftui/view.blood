@@ -58,6 +58,7 @@ pub enum View<M> {
     Styled(View<M>, Vec<Style>)
 }
 
+/// A list's row. No other row of the list may have its `key`.
 pub struct Item<M> { key: u64, view: View<M> }
 
 /// A sidebar row or tab. An empty `icon` shows the title alone.

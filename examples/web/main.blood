@@ -66,8 +66,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Send => {
             s.status = "Sending…"
             s.text = ""
-            cmds.cancel(s.send)
-            s.send = cmds.fetch(request(s), .Got(.Pending))
+            cmds.latest(mut s.send, cmds.fetch(request(s), .Got(.Pending)))
         }
         .Got(response) => match move response {
             .Reply(r) => {
@@ -82,8 +81,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             s.downloads += 1
             s.status = "Downloading…"
             let path = "${s.folder}/picture-${s.downloads}"
-            cmds.cancel(s.download)
-            s.download = cmds.fetch(swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }, .Saved(path, .Pending))
+            let request = swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }
+            cmds.latest(mut s.download, cmds.fetch(move request, .Saved(path, .Pending)))
         }
         .Saved(path, response) => match move response {
             .Reply(r) => {

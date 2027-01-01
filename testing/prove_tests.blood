@@ -22,8 +22,7 @@ priv fn seek(mut s: Find, move msg: Seek, mut cmds: swiftui.Cmds<Seek>) {
     match move msg {
         .Query(text) => {
             s.query = text
-            cmds.cancel(s.wait)
-            s.wait = cmds.after(300, .Pause)
+            cmds.latest(mut s.wait, cmds.after(300, .Pause))
         }
         .Pause => {
             s.wait = 0

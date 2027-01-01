@@ -107,6 +107,7 @@ pub fn Ui.sees<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std
 /// Fails the test unless [[Ui.sees]] `text`, and then says what is on screen instead. Inside `assert`,
 /// `sees` can only say that it was false.
 pub fn Ui.expect<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, text: str) needs { std.test.Asserts } {
+    ui.check_keys()
     if !ui.sees(text) { ui.broke("expected to see \"$text\"") }
 }
 
@@ -292,8 +293,10 @@ pub fn Ui.fake_jobs<S, M>(mut ui: Ui<S, M>, work: fn(move M) -> M) { ui.work = .
 
 /// The screen, and what the app is still waiting for.
 fn Ui.scene<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) -> str {
+    let page = ui.page()
     let out = "On screen:"
-    for line in std.text.split(ui.screen(), "\n") { out.push("\n  $line") }
+    for line in std.text.split(page.picture(), "\n") { out.push("\n  $line") }
+    if page.clash is .Some(rows) { out.push("\nIn one list: $rows") }
     let waits: Vec<str> = []
     for p in ui.pending {
         let r = p.request.kind.clone()
@@ -310,6 +313,12 @@ fn Ui.scene<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.St
 
 fn Ui.broke<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, why: str) needs { std.test.Asserts } {
     std.test.fail_msg("$why.\n${ui.scene()}")
+}
+
+/// Fails the test if two rows of a list share a key. SwiftUI can't tell them apart, so one is given another
+/// key, and deleting or selecting that row then tells the app about a key it never used.
+fn Ui.check_keys<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) needs { std.test.Asserts } {
+    if ui.page().clash.is_some() { ui.broke("two rows of a list have the same key") }
 }
 
 /// Whether `said` picks out control `i` alone.

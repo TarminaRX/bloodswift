@@ -57,6 +57,10 @@ On screen:
 Waiting for: POST https://a.test/one; a timer, 1000 ms from now
 ```
 
+Two rows of one list with the same key also fail the test, after any action, at launch and in `expect`.
+SwiftUI can't tell such rows apart, so deleting one could tell the app about a key it never used. `fuzz` and
+`prove` check it as a rule of their own, even when given none.
+
 ## Commands
 
 Nothing real happens. The test holds the clock and plays the servers.

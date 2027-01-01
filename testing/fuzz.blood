@@ -56,13 +56,14 @@ pub fn Failure.report(f: Failure) -> str {
     out
 }
 
-/// The first rule that doesn't hold.
-fn Ui.broken<S, M>(ui: Ui<S, M>, rules: Vec<Rule<S, M>>) -> Option<str> {
+/// The first rule that doesn't hold. The last is the kit's own.
+fn Ui.broken<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, rules: Vec<Rule<S, M>>) -> Option<str> {
     for r in rules {
         let holds = r.holds.clone()
         if !holds(ui) { return .Some(r.name.clone()) }
     }
-    .None
+    // A screen that can't be drawn fails here too, rules or none.
+    if ui.page().clash.is_some() { .Some("every row of a list has a key of its own") } else { .None }
 }
 
 /// Takes `actions` from `start`, skipping those a user couldn't do, until `rule` breaks. Returns the
@@ -249,8 +250,6 @@ pub fn Ui.try_fuzz<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + st
             if options.trace { dbg(user.tell(a)) }
             if user.attempt(a.clone(), update).is_some() { continue }
             taken.push(a)
-            // A screen that can't be drawn fails here too, rules or none.
-            let _ = user.screen()
             broken = user.broken(rules)
         }
         let .Some(name) = broken else { continue }
