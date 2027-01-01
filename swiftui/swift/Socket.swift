@@ -59,7 +59,7 @@ final class Socket {
             // Random, so that a server's clients don't all come back at the same moment.
             let pause = wait * .random(in: 0.5...1)
             wait = min(wait * 2, 30)
-            let why = end.0.error.isEmpty ? "the server closed the connection (\(end.0.status))" : end.0.error
+            let why = end.0.error.isEmpty ? "the server closed the connection" : end.0.error
             tell(Delivery(kind: "lost", error: why, retry_ms: Int64(pause * 1000)), nil)
             self.pause = Task { try? await Task.sleep(for: .seconds(pause)) }
             await self.pause?.value
@@ -172,7 +172,8 @@ final class Connection: NSObject, URLSessionWebSocketDelegate {
         if state.withLock({ $0.silent }) { return (Delivery(error: "the server stopped answering"), true) }
         let code = task.closeCode.rawValue
         if code != 0 {
-            let reason = task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
+            // URLSession reports codes it doesn't know, such as 1012, as 1005 with scraps for a reason.
+            let reason = code == 1005 ? "" : task.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
             // Going away, no code, cut off, server error, restarting, overloaded, bad gateway. The
             // others are a goodbye or a refusal, and those from 3000 up are the app's own.
             return (Delivery(kind: "closed", status: code, error: reason), [1001, 1005, 1006, 1011, 1012, 1013, 1014].contains(code))
