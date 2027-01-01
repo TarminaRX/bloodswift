@@ -1,0 +1,10 @@
+/// Prints what `foundation` and `security` can tell about this Mac.
+Package {
+    name: "sysinfo"
+    entry: "sysinfo.main"
+    deps: [
+        Dep { name: "foundation", allow_ffi: true }
+        Dep { name: "security", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+}

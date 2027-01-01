@@ -1,0 +1,50 @@
+/// The app bundle the program runs from.
+namespace foundation
+
+/// A plain command-line program has no `Info.plist`, so `identifier` and `version` are `.None`
+/// and `resource_path` is the folder holding the binary.
+pub struct Bundle {
+    pub identifier: Option<str>
+    /// `CFBundleShortVersionString`, the version people see.
+    pub version: Option<str>
+    pub resource_path: Option<str>
+}
+
+@derive(Copy)
+pub struct NsBundle {}
+
+pub extern service BundleSys {
+    @objc_class("NSBundle") priv fn cls() -> objc.ObjcClass
+    @objc("mainBundle") priv fn main_of(c: objc.ObjcClass) -> objc.Id<NsBundle>
+    @objc("bundleIdentifier") priv fn identifier(b: objc.Id<NsBundle>) -> Option<objc.Id<objc.NsString>>
+    @objc("objectForInfoDictionaryKey:") priv fn info(b: objc.Id<NsBundle>, key: objc.Id<objc.NsString>) -> Option<objc.Id<objc.NsString>>
+    @objc("resourcePath") priv fn resource_path(b: objc.Id<NsBundle>) -> Option<objc.Id<objc.NsString>>
+    priv fn type_of(o: objc.Id<objc.NsString>) -> u64 = "CFGetTypeID"
+    priv fn string_type() -> u64 = "CFStringGetTypeID"
+}
+
+pub fn main_bundle() -> Bundle needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let b = BundleSys.main_of(BundleSys.cls())
+        defer objc.end_autoreleased(move b)
+        read_bundle(b)
+    }
+}
+
+priv fn read_bundle(b: objc.Id<NsBundle>) -> Bundle needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let key = to_ns("CFBundleShortVersionString")
+    defer objc.release(move key)
+    Bundle {
+        identifier: owned(BundleSys.identifier(b)),
+        version: objc.with_id(key) { k => owned(BundleSys.info(b, k)) },
+        resource_path: owned(BundleSys.resource_path(b)),
+    }
+}
+
+/// The text of an autoreleased value. A plist can hold any type, so non-strings are `.None`.
+priv fn owned(move value: Option<objc.Id<objc.NsString>>) -> Option<str> needs { BundleSys, StringSys, objc.AutoreleasePool } {
+    let .Some(ns) = value else { return .None }
+    defer objc.end_autoreleased(move ns)
+    if BundleSys.type_of(ns) != BundleSys.string_type() { return .None }
+    .Some(from_ns(ns))
+}

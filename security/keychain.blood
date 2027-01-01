@@ -1,0 +1,48 @@
+/// Generic passwords in the user's keychain, each named by a `service` (use your bundle id) and
+/// an `account`.
+///
+/// macOS ties an item to the program that made it. Another program, including a rebuild of an
+/// unsigned one, makes the system ask the user before it may read the secret.
+namespace security
+
+pub extern service KeychainSys {
+    priv fn set(service: [u8], account: [u8], secret: [u8]) -> i32 = "bloodswift_keychain_set"
+    priv fn get(service: [u8], account: [u8], mut out: [u8], mut len: u64) -> i32 = "bloodswift_keychain_get"
+    priv fn delete(service: [u8], account: [u8]) -> i32 = "bloodswift_keychain_delete"
+}
+
+priv fn check_names(service: str, account: str) fails { SecurityError } {
+    if service.is_empty() || account.is_empty() { fail .InvalidName }
+    if service.contains("\0") || account.contains("\0") { fail .InvalidName }
+}
+
+/// Stores `secret`, replacing any the item already holds. Wipe your own copy afterwards.
+pub fn set_password(service: str, account: str, secret: [u8]) needs { KeychainSys } fails { SecurityError } {
+    check_names(service, account)?
+    check(KeychainSys.set(std.bytes.of_str(service), std.bytes.of_str(account), secret))?
+}
+
+/// The secret, in a wrapper that never prints and must be wiped: read it with
+/// `std.crypto.Secret.with_bytes`, then `std.crypto.Secret.wipe`.
+pub fn get_password(service: str, account: str) -> std.crypto.Secret<Vec<u8>> needs { KeychainSys } fails { SecurityError } {
+    check_names(service, account)?
+    read(service, account, 512)?
+}
+
+/// Reads into `cap` bytes, and again into more if the secret turns out to be longer.
+priv fn read(service: str, account: str, cap: u64) -> std.crypto.Secret<Vec<u8>> needs { KeychainSys } fails { SecurityError } {
+    let buf: Vec<u8> = Vec.filled(cap, 0)
+    let len: u64 = 0
+    check(KeychainSys.get(std.bytes.of_str(service), std.bytes.of_str(account), mut buf, mut len))?
+    if len > cap {
+        read(service, account, len)?
+    } else {
+        std.Vec.truncate_zeroize(mut buf, len)
+        std.crypto.Secret.new(move buf)
+    }
+}
+
+pub fn delete_password(service: str, account: str) needs { KeychainSys } fails { SecurityError } {
+    check_names(service, account)?
+    check(KeychainSys.delete(std.bytes.of_str(service), std.bytes.of_str(account)))?
+}

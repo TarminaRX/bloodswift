@@ -1,0 +1,42 @@
+/// The language and region the user has chosen.
+namespace foundation
+
+@derive(Copy)
+pub struct NsLocale {}
+@derive(Copy)
+pub struct NsArray {}
+
+pub extern service LocaleSys {
+    @objc_class("NSLocale") priv fn cls() -> objc.ObjcClass
+    @objc("currentLocale") priv fn current(c: objc.ObjcClass) -> objc.Id<NsLocale>
+    @objc("localeIdentifier") priv fn identifier(l: objc.Id<NsLocale>) -> objc.Id<objc.NsString>
+    @objc("preferredLanguages") priv fn languages(c: objc.ObjcClass) -> objc.Id<NsArray>
+    @objc("count") priv fn count(a: objc.Id<NsArray>) -> u64
+    @objc("objectAtIndex:") priv fn at(a: objc.Id<NsArray>, i: u64) -> objc.Id<objc.NsString>
+}
+
+/// Such as `en_US`.
+pub fn locale_identifier() -> str needs { LocaleSys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let locale = LocaleSys.current(LocaleSys.cls())
+        defer objc.end_autoreleased(move locale)
+        let id = LocaleSys.identifier(locale)
+        defer objc.end_autoreleased(move id)
+        from_ns(id)
+    }
+}
+
+/// Language tags such as `en-US`, most preferred first.
+pub fn preferred_languages() -> Vec<str> needs { LocaleSys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let list = LocaleSys.languages(LocaleSys.cls())
+        defer objc.end_autoreleased(move list)
+        let out: Vec<str> = []
+        for i in 0..LocaleSys.count(list) {
+            let tag = LocaleSys.at(list, i)
+            defer objc.end_autoreleased(move tag)
+            out.push(from_ns(tag))
+        }
+        out
+    }
+}
