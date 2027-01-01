@@ -1,0 +1,214 @@
+/// Alerts, a text question and file panels. Each call waits until the user answers; in a SwiftUI app,
+/// timers and replies wait too, and then arrive in order.
+namespace appkit
+
+@derive(Copy)
+pub enum AlertStyle { Warning, Informational, Critical }
+
+/// With no `buttons`, the alert has a single "OK". The first button answers Return; one
+/// titled "Cancel" also answers Escape.
+pub struct Alert {
+    title: str
+    message: str = ""
+    buttons: Vec<str> = []
+    style: AlertStyle = .Informational
+}
+
+/// A question the user answers by typing. `value` is what the field starts with.
+pub struct TextQuestion {
+    title: str
+    message: str = ""
+    value: str = ""
+}
+
+/// Which files can be picked. `extensions` are such as `"png"`; none means any file.
+pub struct FileChoice {
+    extensions: Vec<str> = []
+    multiple: bool = false
+    files: bool = true
+    folders: bool = false
+}
+
+/// `name` is what the file name field starts with. The first of `extensions` is added to a
+/// name typed without one.
+pub struct SavePath {
+    name: str = ""
+    extensions: Vec<str> = []
+}
+
+/// Dialogs the user must answer before anything else happens.
+///
+/// In a SwiftUI app, ask with SwiftUI's own sheets and confirmation dialogs (package `swiftui`):
+/// they belong to the window and work on the iPhone too. Use these for the Mac's file panels, in
+/// command-line programs, and where the code needs the answer before it can go on.
+///
+/// `Dialogs.Live` shows them. In tests, [[Dialogs.Stub]] answers them.
+pub service Dialogs {
+    /// The position in `buttons` of the one clicked. `None` if the alert was closed some other
+    /// way, such as by the app aborting it.
+    fn alert(a: Alert) -> Option<u64>;
+    /// What was typed, or `None` if the user cancels.
+    fn ask_text(q: TextQuestion) -> Option<str>;
+    /// The chosen paths, or `None` if the user cancels.
+    fn choose_files(c: FileChoice) -> Option<Vec<str>>;
+    /// The path to save to, or `None` if the user cancels. Nothing is written.
+    fn choose_save_path(s: SavePath) -> Option<str>;
+}
+
+pub layer Dialogs.Live: Dialogs needs { Sys, Libc, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn alert(a: Alert) -> Option<u64> {
+        if !on_main("Dialogs.alert") { return .None }
+        show_alert(a)
+    }
+    fn ask_text(q: TextQuestion) -> Option<str> {
+        if !on_main("Dialogs.ask_text") { return .None }
+        show_question(q)
+    }
+    fn choose_files(c: FileChoice) -> Option<Vec<str>> {
+        if !on_main("Dialogs.choose_files") { return .None }
+        show_open_panel(c)
+    }
+    fn choose_save_path(s: SavePath) -> Option<str> {
+        if !on_main("Dialogs.choose_save_path") { return .None }
+        show_save_panel(s)
+    }
+}
+
+priv const OK: i64 = 1
+priv const FIRST_BUTTON: i64 = 1000
+/// About 270 points of the text field's font.
+priv const FIELD_WIDTH: str = "                                                                        "
+
+/// The app, ready to show a dialog. A command-line program has to come forward for it to be seen; an
+/// app with its own event loop is left where the user put it.
+priv fn front() -> objc.Id<objc.AnyObj> needs { Sys, objc.AutoreleasePool } {
+    let shared = app()
+    allow_windows(shared)
+    if !Sys.is_running(shared) { Sys.activate(shared) }
+    shared
+}
+
+priv fn describe(alert: objc.Id<objc.AnyObj>, title: str, message: str, buttons: Vec<str>) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    with_ns(title) { s => Sys.set_title(alert, s) }
+    with_ns(message) { s => Sys.set_message(alert, s) }
+    for button in buttons {
+        with_ns(button) { s =>
+            let added = Sys.add_button(alert, s)
+            objc.end_autoreleased(move added)
+        }
+    }
+}
+
+priv fn show_alert(a: Alert) -> Option<u64> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = front()
+        defer objc.end_autoreleased(move shared)
+        let box = Sys.new_alert(Sys.alert_class())
+        defer objc.release(move box)
+        let answer = objc.with_id(box) { id =>
+            describe(id, a.title, a.message, a.buttons)
+            Sys.set_style(id, match a.style { .Warning => 0, .Informational => 1, .Critical => 2 })
+            Sys.run_modal(id)
+        }
+        settle(shared)
+        let buttons = std.num.max(a.buttons.len(), 1)
+        if answer >= FIRST_BUTTON && (answer - FIRST_BUTTON).to_u64() < buttons { .Some((answer - FIRST_BUTTON).to_u64()) } else { .None }
+    }
+}
+
+/// An alert with a text field in it.
+priv fn show_question(q: TextQuestion) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = front()
+        defer objc.end_autoreleased(move shared)
+        let box = Sys.new_alert(Sys.alert_class())
+        defer objc.release(move box)
+        // Blood 0.0.25 garbles a size passed to Objective-C, so the field is sized to blank text of the
+        // width wanted and only then given its value.
+        let field = with_ns(FIELD_WIDTH) { s => Sys.new_field(Sys.field_class(), s) }
+        defer objc.end_autoreleased(move field)
+        Sys.size_to_fit(field)
+        with_ns(q.value) { s => Sys.set_value(field, s) }
+        let typed = objc.with_id(box) { alert =>
+            describe(alert, q.title, q.message, ["OK", "Cancel"])
+            Sys.set_accessory(alert, field)
+            Sys.layout(alert)
+            let window = Sys.window(alert)
+            defer objc.end_autoreleased(move window)
+            Sys.focus(window, field)
+            if Sys.run_modal(alert) == FIRST_BUTTON {
+                let value = Sys.value(field)
+                defer objc.end_autoreleased(move value)
+                .Some(foundation.from_ns(value))
+            } else {
+                .None
+            }
+        }
+        settle(shared)
+        typed
+    }
+}
+
+priv fn show_open_panel(c: FileChoice) -> Option<Vec<str>> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = front()
+        defer objc.end_autoreleased(move shared)
+        let types = content_types(c.extensions)
+        defer objc.end_autoreleased(move types)
+        let panel = Sys.open_panel(Sys.open_class())
+        defer objc.end_autoreleased(move panel)
+        Sys.set_files(panel, c.files)
+        Sys.set_directories(panel, c.folders)
+        Sys.set_multiple(panel, c.multiple)
+        Sys.set_types(panel, types)
+        let answer = Sys.run_modal(panel)
+        settle(shared)
+        if answer != OK { return .None }
+        let urls = Sys.urls(panel)
+        defer objc.end_autoreleased(move urls)
+        let paths: Vec<str> = []
+        for i in 0..Sys.count(urls) {
+            let url = Sys.at(urls, i)
+            defer objc.end_autoreleased(move url)
+            paths.push(path_of(url))
+        }
+        .Some(paths)
+    }
+}
+
+priv fn show_save_panel(p: SavePath) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = front()
+        defer objc.end_autoreleased(move shared)
+        let types = content_types(p.extensions)
+        defer objc.end_autoreleased(move types)
+        let panel = Sys.save_panel(Sys.save_class())
+        defer objc.end_autoreleased(move panel)
+        Sys.set_types(panel, types)
+        if !p.name.is_empty() { with_ns(p.name) { s => Sys.set_file_name(panel, s) } }
+        let answer = Sys.run_modal(panel)
+        settle(shared)
+        if answer != OK { return .None }
+        let .Some(url) = Sys.url(panel) else { return .None }
+        defer objc.end_autoreleased(move url)
+        .Some(path_of(url))
+    }
+}
+
+/// An `NSArray` of the `UTType` for each extension. Only what follows the last dot counts, so
+/// `".png"` and `"*.png"` mean `"png"`. An entry with nothing there, or a slash or NUL, is left out.
+priv fn content_types(extensions: Vec<str>) -> objc.Id<objc.AnyObj> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let types = Sys.array(Sys.array_class())
+    for ext in extensions {
+        let parts = std.text.split(ext, ".")
+        let name = parts[parts.len() - 1].clone()
+        if name.is_empty() || name.contains("/") || name.contains("\0") { continue }
+        with_ns(name) { s =>
+            if Sys.type_for(Sys.type_class(), s) is .Some(kind) {
+                Sys.add(types, kind)
+                objc.end_autoreleased(move kind)
+            }
+        }
+    }
+    types
+}

@@ -1,0 +1,159 @@
+/// Dialogs answered in advance, for tests.
+namespace appkit
+
+/// What the user would have done with the next dialog.
+pub enum Answer {
+    /// Clicked the alert button with this title. An alert without buttons has "OK".
+    Click(str)
+    /// Typed this into [[Dialogs.ask_text]] and pressed OK.
+    Type(str)
+    /// Chose these in [[Dialogs.choose_files]].
+    Pick(Vec<str>)
+    /// Chose this in [[Dialogs.choose_save_path]].
+    SaveAs(str)
+    /// Cancelled. On an alert, that is the "Cancel" button if it has one.
+    Cancel
+}
+
+/// What [[Dialogs.Stub]] remembers. Read it with `appkit.Dialogs.Stub.asked()`.
+pub service DialogLog {
+    fn asked() -> Vec<str>;
+}
+
+priv struct Script { answers: Vec<Answer>, next: u64 = 0, asked: Vec<str> = [] }
+
+/// Shows nothing: each dialog takes the next of `answers`. A dialog with no answer left, or one
+/// that doesn't fit it, stops the test and says which dialog it was.
+///
+/// ```blood
+/// provide { appkit.Dialogs.Stub([.Click("Delete")]) } {
+///     update(mut state, .Delete)
+///     assert appkit.Dialogs.Stub.asked() == ["alert: Delete it?"]
+/// }
+/// ```
+pub layer Dialogs.Stub(move answers: Vec<Answer>): Dialogs, DialogLog needs { Libc } {
+    let script: std.sync.Shared<std.sync.Mutex<Script>> = new_script(move answers)
+    fn alert(a: Alert) -> Option<u64> { answer_alert(script, a) }
+    fn ask_text(q: TextQuestion) -> Option<str> { answer_question(script, q) }
+    fn choose_files(c: FileChoice) -> Option<Vec<str>> { answer_open_panel(script, c) }
+    fn choose_save_path(s: SavePath) -> Option<str> { answer_save_panel(script, s) }
+    fn asked() -> Vec<str> { asked_so_far(script) }
+}
+
+/// The dialogs that appeared, oldest first: `"alert: TITLE"`, `"ask_text: TITLE"`,
+/// `"choose_files"` or `"choose_save_path: NAME"`.
+pub fn Dialogs.Stub.asked() -> Vec<str> needs { DialogLog } { DialogLog.asked() }
+
+priv fn new_script(move answers: Vec<Answer>) -> std.sync.Shared<std.sync.Mutex<Script>> {
+    std.sync.Shared.new_mutex<Script>(Script { answers })
+}
+
+priv fn asked_so_far(script: std.sync.Shared<std.sync.Mutex<Script>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(script) { s => s.asked.clone() }
+}
+
+/// `answer` as a test writes it.
+priv fn written(answer: Answer) -> str {
+    match answer {
+        .Click(title) => ".Click(\"$title\")"
+        .Type(text) => ".Type(\"$text\")"
+        .Pick(paths) => ".Pick([${std.text.join(paths, ", ")}])"
+        .SaveAs(path) => ".SaveAs(\"$path\")"
+        .Cancel => ".Cancel"
+    }
+}
+
+priv fn stop(ok: bool) requires ok {}
+
+/// Fails the running test, saying why.
+priv fn give_up(why: str) needs { Libc } {
+    warn(why)
+    stop(false)
+}
+
+/// Notes that `dialog` appeared and takes the answer for it.
+priv fn next_answer(script: std.sync.Shared<std.sync.Mutex<Script>>, dialog: str) -> Answer needs { Libc } {
+    let found: Option<Answer> = std.sync.Shared.with_mutex(script) { mut s =>
+        s.asked.push(dialog.clone())
+        if s.next < s.answers.len() {
+            s.next += 1
+            .Some(s.answers[s.next - 1].clone())
+        } else {
+            .None
+        }
+    }
+    let .Some(answer) = move found else {
+        give_up("no answer for the dialog \"$dialog\": add one to appkit.Dialogs.Stub([..])")
+        return .Cancel
+    }
+    answer
+}
+
+/// What the dialog answers, or a stop if `fit` says no answer like this one could come from it.
+priv fn answered<T>(move fit: Option<Option<T>>, answer: Answer, dialog: str) -> Option<T> needs { Libc } {
+    let .Some(result) = move fit else {
+        give_up("the answer ${written(answer)} doesn't fit the dialog \"$dialog\"")
+        return .None
+    }
+    result
+}
+
+priv fn fit_alert(answer: Answer, a: Alert) -> Option<Option<u64>> {
+    let wanted = match answer {
+        .Click(title) => title.clone()
+        .Cancel => "Cancel"
+        _ => return .None
+    }
+    let buttons: Vec<str> = if a.buttons.is_empty() { ["OK"] } else { a.buttons.clone() }
+    for i in 0..buttons.len() {
+        if buttons[i] == wanted { return .Some(.Some(i)) }
+    }
+    if answer is .Cancel { .Some(.None) } else { .None }
+}
+
+priv fn fit_text(answer: Answer) -> Option<Option<str>> {
+    match answer {
+        .Type(text) => .Some(.Some(text.clone()))
+        .Cancel => .Some(.None)
+        _ => .None
+    }
+}
+
+priv fn fit_files(answer: Answer, c: FileChoice) -> Option<Option<Vec<str>>> {
+    match answer {
+        .Pick(paths) if !paths.is_empty() && (c.multiple || paths.len() == 1) => .Some(.Some(paths.clone()))
+        .Cancel => .Some(.None)
+        _ => .None
+    }
+}
+
+priv fn fit_save_path(answer: Answer) -> Option<Option<str>> {
+    match answer {
+        .SaveAs(path) if !path.is_empty() => .Some(.Some(path.clone()))
+        .Cancel => .Some(.None)
+        _ => .None
+    }
+}
+
+priv fn answer_alert(script: std.sync.Shared<std.sync.Mutex<Script>>, a: Alert) -> Option<u64> needs { Libc } {
+    let dialog = "alert: ${a.title}"
+    let answer = next_answer(script, dialog)
+    answered(fit_alert(answer, a), answer, dialog)
+}
+
+priv fn answer_question(script: std.sync.Shared<std.sync.Mutex<Script>>, q: TextQuestion) -> Option<str> needs { Libc } {
+    let dialog = "ask_text: ${q.title}"
+    let answer = next_answer(script, dialog)
+    answered(fit_text(answer), answer, dialog)
+}
+
+priv fn answer_open_panel(script: std.sync.Shared<std.sync.Mutex<Script>>, c: FileChoice) -> Option<Vec<str>> needs { Libc } {
+    let answer = next_answer(script, "choose_files")
+    answered(fit_files(answer, c), answer, "choose_files")
+}
+
+priv fn answer_save_panel(script: std.sync.Shared<std.sync.Mutex<Script>>, s: SavePath) -> Option<str> needs { Libc } {
+    let dialog = if s.name.is_empty() { "choose_save_path" } else { "choose_save_path: ${s.name}" }
+    let answer = next_answer(script, dialog)
+    answered(fit_save_path(answer), answer, dialog)
+}

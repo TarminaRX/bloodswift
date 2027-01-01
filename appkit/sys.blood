@@ -4,7 +4,11 @@ namespace appkit
 pub extern service Sys {
     @objc_class("NSAlert") priv fn alert_class() -> objc.ObjcClass
     @objc_class("NSApplication") priv fn app_class() -> objc.ObjcClass
+    @objc_class("NSBitmapImageRep") priv fn bitmap_class() -> objc.ObjcClass
+    @objc_class("NSData") priv fn data_class() -> objc.ObjcClass
     @objc_class("NSDate") priv fn date_class() -> objc.ObjcClass
+    @objc_class("NSDictionary") priv fn dictionary_class() -> objc.ObjcClass
+    @objc_class("NSTextField") priv fn field_class() -> objc.ObjcClass
     @objc_class("NSFileManager") priv fn files_class() -> objc.ObjcClass
     @objc_class("NSMutableArray") priv fn array_class() -> objc.ObjcClass
     @objc_class("NSOpenPanel") priv fn open_class() -> objc.ObjcClass
@@ -46,12 +50,21 @@ pub extern service Sys {
 
     @objc("generalPasteboard") priv fn general(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
     @objc("pasteboardWithName:") priv fn named(c: objc.ObjcClass, name: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
-    @objc("pasteboardWithUniqueName") priv fn unique(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
     @objc("releaseGlobally") priv fn release_globally(board: objc.Id<objc.AnyObj>)
     @objc("clearContents") priv fn clear(board: objc.Id<objc.AnyObj>) -> i64
     @objc("changeCount") priv fn change_count(board: objc.Id<objc.AnyObj>) -> i64
     @objc("setString:forType:") priv fn set_string(board: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>, kind: objc.Id<objc.NsString>) -> bool
     @objc("stringForType:") priv fn string_for(board: objc.Id<objc.AnyObj>, kind: objc.Id<objc.NsString>) -> Option<objc.Id<objc.NsString>>
+    @objc("pasteboardItems") priv fn items(board: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("writeObjects:") priv fn write_objects(board: objc.Id<objc.AnyObj>, objects: objc.Id<objc.AnyObj>) -> bool
+    @objc("dataForType:") priv fn data_for(board: objc.Id<objc.AnyObj>, kind: objc.Id<objc.NsString>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("setData:forType:") priv fn set_data(board: objc.Id<objc.AnyObj>, data: objc.Id<objc.AnyObj>, kind: objc.Id<objc.NsString>) -> bool
+    @objc("dataWithBytes:length:") priv fn new_data(c: objc.ObjcClass, @ptr bytes: [u8], len: u64) -> objc.Id<objc.AnyObj>
+    @objc("length") priv fn length(data: objc.Id<objc.AnyObj>) -> u64
+    @objc("getBytes:length:") priv fn copy_bytes(data: objc.Id<objc.AnyObj>, @ptr mut out: [u8], len: u64)
+    @objc("imageRepWithData:") priv fn image_rep(c: objc.ObjcClass, data: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("representationUsingType:properties:") priv fn encode(rep: objc.Id<objc.AnyObj>, kind: u64, properties: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("dictionary") priv fn dictionary(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
 
     @objc("new") priv fn new_alert(c: objc.ObjcClass) -> objc.Retained<objc.AnyObj>
     @objc("setMessageText:") priv fn set_title(alert: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
@@ -59,6 +72,14 @@ pub extern service Sys {
     @objc("setAlertStyle:") priv fn set_style(alert: objc.Id<objc.AnyObj>, style: u64)
     @objc("addButtonWithTitle:") priv fn add_button(alert: objc.Id<objc.AnyObj>, title: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
     @objc("runModal") priv fn run_modal(window: objc.Id<objc.AnyObj>) -> i64
+    @objc("textFieldWithString:") priv fn new_field(c: objc.ObjcClass, s: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
+    @objc("sizeToFit") priv fn size_to_fit(view: objc.Id<objc.AnyObj>)
+    @objc("setStringValue:") priv fn set_value(field: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
+    @objc("stringValue") priv fn value(field: objc.Id<objc.AnyObj>) -> objc.Id<objc.NsString>
+    @objc("setAccessoryView:") priv fn set_accessory(alert: objc.Id<objc.AnyObj>, view: objc.Id<objc.AnyObj>)
+    @objc("layout") priv fn layout(alert: objc.Id<objc.AnyObj>)
+    @objc("window") priv fn window(alert: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("setInitialFirstResponder:") priv fn focus(window: objc.Id<objc.AnyObj>, view: objc.Id<objc.AnyObj>)
 
     @objc("openPanel") priv fn open_panel(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
     @objc("savePanel") priv fn save_panel(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
@@ -84,14 +105,32 @@ pub extern service Sys {
     @objc("fileExistsAtPath:") priv fn exists(files: objc.Id<objc.AnyObj>, path: objc.Id<objc.NsString>) -> bool
 }
 
-/// This package's services. They build on Foundation's: `provide { swiftui.Live, foundation.Live,
-/// appkit.Live } { .. }`. A program without `swiftui.Live` adds `foundation.ObjC`.
-pub bundle Live = { Sys, objc.MainThreadSys, objc.DarwinMainThread }
+/// The C calls behind this package, kept apart from [[Sys]] so a stand-in needs no Objective-C.
+pub extern service Libc {
+    priv fn write(fd: i32, @ptr bytes: [u8], len: u64) -> i64 = "write"
+    priv fn pthread_main_np() -> i32 = "pthread_main_np"
+}
 
-/// The shared `NSApplication`, once this is known to be the main thread. Every UI call starts
-/// here, which also connects the process to the window server.
-priv fn app() -> objc.Id<objc.AnyObj> needs { Sys, objc.MainThread } fails { objc.OffMainThread } {
-    objc.require_main_thread()?
+/// Every service here, doing the real thing: `provide { swiftui.Live, foundation.Live, appkit.Live }`.
+/// A program without `swiftui.Live` adds `foundation.ObjC`.
+pub bundle Live = { Sys, Libc, Dialogs.Live, Clipboard.Live, Workspace.Live, Screens.Live, Appearance.Live, Dock.Live }
+
+priv fn warn(line: str) needs { Libc } {
+    let text = "appkit: $line\n"
+    let _ = Libc.write(2, std.bytes.of_str(text), text.len())
+}
+
+/// AppKit's windows may only be touched from the main thread. An app's `update` always runs there. An
+/// Objective-C callback might not: then `what` does nothing and answers as if the user had cancelled.
+priv fn on_main(what: str) -> bool needs { Libc } {
+    if Libc.pthread_main_np() != 0 { return true }
+    warn("$what was called off the main thread, so it did nothing")
+    false
+}
+
+/// The shared `NSApplication`, which also connects the process to the window server. Only call this
+/// on the main thread.
+priv fn app() -> objc.Id<objc.AnyObj> needs { Sys } {
     Sys.shared_app(Sys.app_class())
 }
 

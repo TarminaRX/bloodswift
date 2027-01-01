@@ -1,9 +1,30 @@
-/// Opening things and asking about other apps. Needs no `MainThread`.
+/// Opening web pages and files, Finder, and other apps.
 namespace appkit
 
-/// Opens `url` in whatever app handles it. False if it has no scheme (`"https:"`,
-/// `"file:"`) or nothing can open it.
-pub fn open_url(url: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+/// `Workspace.Live` asks macOS. In tests, [[Workspace.Memory]] only notes what was asked of it.
+///
+/// A link the user clicks in a SwiftUI view needs none of this.
+pub service Workspace {
+    /// Opens `url` in whatever app handles it. False if it has no scheme (`"https:"`,
+    /// `"file:"`) or nothing can open it.
+    fn open_url(url: str) -> bool;
+    /// Selects the file or folder at `path` in Finder. False if nothing is there.
+    fn reveal(path: str) -> bool;
+    /// Where the app with this bundle id, such as `"com.apple.finder"`, is installed.
+    fn app_path(bundle_id: str) -> Option<str>;
+    /// The names of the running apps, background ones included. A long-running program without
+    /// an app event loop keeps seeing the list from its first call.
+    fn running_apps() -> Vec<str>;
+}
+
+pub layer Workspace.Live: Workspace needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn open_url(url: str) -> bool { live_open_url(url) }
+    fn reveal(path: str) -> bool { live_reveal(path) }
+    fn app_path(bundle_id: str) -> Option<str> { live_app_path(bundle_id) }
+    fn running_apps() -> Vec<str> { live_running_apps() }
+}
+
+priv fn live_open_url(url: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     if url.contains("\0") { return false }
     objc.with_autorelease_pool() {
         let parsed = with_ns(url) { s => Sys.url_from(Sys.url_class(), s) }
@@ -17,8 +38,7 @@ pub fn open_url(url: str) -> bool needs { Sys, foundation.StringSys, objc.Autore
     }
 }
 
-/// Selects the file or folder at `path` in Finder. False if nothing is there.
-pub fn reveal_in_finder(path: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn live_reveal(path: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     if path.contains("\0") { return false }
     objc.with_autorelease_pool() {
         with_ns(path) { s =>
@@ -38,8 +58,7 @@ pub fn reveal_in_finder(path: str) -> bool needs { Sys, foundation.StringSys, ob
     }
 }
 
-/// Where the app with this bundle id, such as `"com.apple.finder"`, is installed.
-pub fn app_path(bundle_id: str) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn live_app_path(bundle_id: str) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     if bundle_id.contains("\0") { return .None }
     objc.with_autorelease_pool() {
         let workspace = Sys.workspace(Sys.workspace_class())
@@ -51,9 +70,7 @@ pub fn app_path(bundle_id: str) -> Option<str> needs { Sys, foundation.StringSys
     }
 }
 
-/// The names of the running apps, background ones included. A long-running program without
-/// an app event loop keeps seeing the list from its first call.
-pub fn running_apps() -> Vec<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+priv fn live_running_apps() -> Vec<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
         let workspace = Sys.workspace(Sys.workspace_class())
         defer objc.end_autoreleased(move workspace)

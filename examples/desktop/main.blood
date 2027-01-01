@@ -6,7 +6,12 @@ priv const USAGE: str = r#"usage: desktop COMMAND
   app BUNDLE_ID          where an app is installed
   copy TEXT [NAME]       put text on the clipboard, or on the pasteboard NAME
   paste [NAME]           read it back
+  copy-files PATH...     put files on the clipboard
+  paste-files            list the files on it
+  copy-image FILE.png    put a picture on the clipboard
+  paste-image FILE.png   save the picture on it
   alert                  show an alert and say which button was clicked
+  ask QUESTION           ask for a line of text
   open [EXTENSION...]    choose one file
   open-many [EXTENSION...]
   open-dir               choose folders
@@ -15,11 +20,9 @@ priv const USAGE: str = r#"usage: desktop COMMAND
   reveal PATH            show a file in Finder
   badge TEXT             badge the Dock icon until you press Return"#
 
-priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+priv const MAX_PICTURE: u64 = 67_108_864
 
-priv fn pasteboard(args: Vec<str>, at: u64) -> appkit.Pasteboard {
-    if args.len() > at { .Named(args[at].clone()) } else { .General }
-}
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
 
 priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
     let out: Vec<str> = []
@@ -32,49 +35,51 @@ priv fn print_paths(move chosen: Option<Vec<str>>) needs { std.sys.Stdio } {
     for p in paths { say(p) }
 }
 
-priv fn info() needs { std.sys.Stdio, appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.MainThread } fails { objc.OffMainThread } {
-    for s in appkit.screens()? {
+priv fn info() needs { std.sys.Stdio, appkit.Screens, appkit.Appearance, appkit.Workspace } {
+    for s in appkit.Screens.all() {
         let f = s.frame
         let v = s.visible_frame
-        say("screen:  ${s.name}, ${f.size.width}x${f.size.height} at ${f.origin.x},${f.origin.y}, visible ${v.size.width}x${v.size.height} at ${v.origin.x},${v.origin.y}, scale ${s.scale}")
+        say("screen:  ${s.name}, ${f.width}x${f.height} at ${f.x},${f.y}, visible ${v.width}x${v.height} at ${v.x},${v.y}, scale ${s.scale}")
     }
-    say("dark:    ${appkit.is_dark()?}")
-    say("running: ${std.text.join(appkit.running_apps(), ", ")}")
+    say("dark:    ${appkit.Appearance.is_dark()}")
+    say("running: ${std.text.join(appkit.Workspace.running_apps(), ", ")}")
 }
 
-priv fn run(args: Vec<str>) needs { std.sys.Stdio, appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread, appkit.BadExtension, std.sys.IoError } {
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs, appkit.Dialogs, appkit.Clipboard, appkit.Workspace, appkit.Screens, appkit.Appearance, appkit.Dock } fails { std.sys.IoError } {
     let command = if args.is_empty() { "" } else { args[0].clone() }
     let has_value = args.len() > 1
     match command {
-        "info" => info()?
-        "app" if has_value => say(appkit.app_path(args[1]) ?? "not installed")
-        "copy" if has_value => say(if pasteboard(args, 2).write(args[1]) { "copied" } else { "refused" })
-        "paste" => say(pasteboard(args, 1).read() ?? "no text")
+        "info" => info()
+        "app" if has_value => say(appkit.Workspace.app_path(args[1]) ?? "not installed")
+        "copy" if has_value => say(if appkit.Clipboard.set_text(args[1]) { "copied" } else { "refused" })
+        "paste" => say(appkit.Clipboard.text() ?? "no text")
+        "copy-files" if has_value => say(if appkit.Clipboard.set_files(rest(args, 1)) { "copied" } else { "refused" })
+        "paste-files" => for p in appkit.Clipboard.files() { say(p) }
+        "copy-image" if has_value => {
+            let file = std.sys.Fs.read_regular_bounded(args[1], MAX_PICTURE)?
+            say(if appkit.Clipboard.set_image(file.into_vec()) { "copied" } else { "not a PNG" })
+        }
+        "paste-image" if has_value => {
+            let .Some(png) = appkit.Clipboard.image() else { say("no picture"); return }
+            std.sys.Fs.write_atomic(args[1], png)?
+            say("saved")
+        }
         "alert" => {
-            appkit.activate()?
             let buttons: Vec<str> = ["Keep", "Cancel", "Delete"]
-            let chosen = appkit.alert(title: "Delete this file?", message: "This is only a demo.", buttons: buttons.clone(), style: .Warning)?
+            let chosen = appkit.Dialogs.alert(title: "Delete this file?", message: "This is only a demo.", buttons: buttons.clone(), style: .Warning)
             let .Some(i) = chosen else { say("closed without a button"); return }
             say("button $i: ${buttons[i]}")
         }
-        "open" | "open-many" => {
-            appkit.activate()?
-            print_paths(move appkit.open_panel(extensions: rest(args, 1), multiple: command == "open-many")?)
-        }
-        "open-dir" => {
-            appkit.activate()?
-            print_paths(move appkit.open_panel(files: false, directories: true, multiple: true)?)
-        }
-        "save" if has_value => {
-            appkit.activate()?
-            say(appkit.save_panel(name: args[1].clone(), extensions: rest(args, 2))? ?? "cancelled")
-        }
-        "url" if has_value => say(if appkit.open_url(args[1]) { "opened" } else { "could not open" })
-        "reveal" if has_value => say(if appkit.reveal_in_finder(args[1]) { "revealed" } else { "nothing there" })
+        "ask" if has_value => say(appkit.Dialogs.ask_text(title: args[1].clone()) ?? "cancelled")
+        "open" | "open-many" => print_paths(appkit.Dialogs.choose_files(extensions: rest(args, 1), multiple: command == "open-many"))
+        "open-dir" => print_paths(appkit.Dialogs.choose_files(files: false, folders: true, multiple: true))
+        "save" if has_value => say(appkit.Dialogs.choose_save_path(name: args[1].clone(), extensions: rest(args, 2)) ?? "cancelled")
+        "url" if has_value => say(if appkit.Workspace.open_url(args[1]) { "opened" } else { "could not open" })
+        "reveal" if has_value => say(if appkit.Workspace.reveal(args[1]) { "revealed" } else { "nothing there" })
         "badge" if has_value => {
-            appkit.activate()?
-            appkit.set_dock_badge(args[1])?
-            say("badge is \"${appkit.dock_badge()?}\"; press Return to quit")
+            appkit.Dock.activate()
+            appkit.Dock.set_badge(args[1])
+            say("badge is \"${appkit.Dock.badge()}\"; press Return to quit")
             let typed = std.bytes.Bytes.new()
             let _ = std.sys.Stdio.read_in(mut typed)?
         }
@@ -82,15 +87,24 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, appkit.Sys, foundation.String
     }
 }
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+/// The pasteboard that `copy` or `paste` names, if it names one.
+priv fn pasteboard_name(args: Vec<str>) -> Option<str> {
+    if args.len() > 2 && args[0] == "copy" { return .Some(args[2].clone()) }
+    if args.len() > 1 && args[0] == "paste" { return .Some(args[1].clone()) }
+    .None
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
     provide { foundation.ObjC, foundation.Live, appkit.Live } {
         try {
-            run(std.os.args())?
+            let args = std.os.args()
+            match pasteboard_name(args) {
+                .Some(name) => provide { appkit.Clipboard.Named(name.clone()) } { run(args)? }
+                .None => run(args)?
+            }
             0
         } catch {
-            objc.OffMainThread { .. } => { say("desktop: not on the main thread"); 1 }
-            appkit.BadExtension { extension } => { say("desktop: not a file extension: $extension"); 1 }
-            std.sys.IoError { .. } => { say("desktop: could not read from the terminal"); 1 }
+            std.sys.IoError { path, .. } => { say("desktop: could not read or write $path"); 1 }
         }
     }
 }
