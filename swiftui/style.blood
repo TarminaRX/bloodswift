@@ -1,0 +1,132 @@
+/// How a view looks. Attach styles with `.Styled(view, [..])`.
+namespace swiftui
+
+/// Applied in the order listed, like SwiftUI modifiers: padding then background paints the padding,
+/// background then padding leaves it outside. To keep a control's focus, change a style's value
+/// between updates rather than adding or removing the style.
+pub enum Style {
+    Font(Font)
+    /// A size in points, instead of a text style.
+    FontSize(f64)
+    Weight(Weight)
+    Foreground(Color)
+    Background(Color)
+    Padding(f64)
+    Width(f64)
+    Height(f64)
+    MaxWidth(f64)
+    /// Takes all the width on offer.
+    Fill
+    CornerRadius(f64)
+    /// The gap between the children of a row or column.
+    Spacing(f64)
+    /// Where the children of a row or column sit, and the content of a sized frame.
+    Align(Align)
+    Disabled(bool)
+    /// What VoiceOver reads.
+    Label(str)
+    /// Draws a button filled with the accent colour.
+    Prominent
+    /// Draws a picker as a segmented control.
+    Segmented
+}
+
+@derive(Copy)
+pub enum Font { LargeTitle, Title, Title2, Headline, Body, Callout, Caption }
+
+@derive(Copy)
+pub enum Weight { Regular, Medium, Semibold, Bold }
+
+/// The named colours follow light and dark mode; `Rgb` is fixed.
+@derive(Copy)
+pub enum Color {
+    Primary
+    Secondary
+    Accent
+    Red
+    Orange
+    Green
+    Clear
+    /// A faint fill for cards.
+    Surface
+    Rgb(u8, u8, u8)
+}
+
+/// `Top` and `Bottom` are for rows, `Leading` and `Trailing` for columns.
+@derive(Copy)
+pub enum Align { Leading, Center, Trailing, Top, Bottom }
+
+/// One style as Swift reads it.
+@derive(std.Json)
+pub struct Mod {
+    name: str
+    @std.Json(omit_empty)
+    text: str = ""
+    @std.Json(omit_empty)
+    args: Vec<f64> = []
+}
+
+priv fn named(move name: str, move text: str) -> Mod { Mod { name, text, args: [] } }
+
+priv fn sized(move name: str, n: f64) -> Mod { Mod { name, text: "", args: [finite(n)] } }
+
+priv fn colored(move name: str, c: Color) -> Mod {
+    let m = Mod { name, text: "", args: [] }
+    match c {
+        .Primary => m.text = "primary"
+        .Secondary => m.text = "secondary"
+        .Accent => m.text = "accent"
+        .Red => m.text = "red"
+        .Orange => m.text = "orange"
+        .Green => m.text = "green"
+        .Clear => m.text = "clear"
+        .Surface => m.text = "surface"
+        .Rgb(r, g, b) => {
+            m.args.push(r.to_f64())
+            m.args.push(g.to_f64())
+            m.args.push(b.to_f64())
+        }
+    }
+    m
+}
+
+priv fn modifier(s: Style) -> Mod {
+    match s {
+        .Font(f) => named(move "font", match f {
+            .LargeTitle => "largeTitle"
+            .Title => "title"
+            .Title2 => "title2"
+            .Headline => "headline"
+            .Body => "body"
+            .Callout => "callout"
+            .Caption => "caption"
+        })
+        .FontSize(n) => sized(move "fontSize", n)
+        .Weight(w) => named(move "weight", match w {
+            .Regular => "regular"
+            .Medium => "medium"
+            .Semibold => "semibold"
+            .Bold => "bold"
+        })
+        .Foreground(c) => colored(move "foreground", c)
+        .Background(c) => colored(move "background", c)
+        .Padding(n) => sized(move "padding", n)
+        .Width(n) => sized(move "width", n)
+        .Height(n) => sized(move "height", n)
+        .MaxWidth(n) => sized(move "maxWidth", n)
+        .Fill => named(move "fill", move "")
+        .CornerRadius(n) => sized(move "corner", n)
+        .Spacing(n) => sized(move "spacing", n)
+        .Align(a) => named(move "align", match a {
+            .Leading => "leading"
+            .Center => "center"
+            .Trailing => "trailing"
+            .Top => "top"
+            .Bottom => "bottom"
+        })
+        .Disabled(on) => sized(move "disabled", if on { 1.0 } else { 0.0 })
+        .Label(text) => named(move "label", move text.clone())
+        .Prominent => named(move "prominent", move "")
+        .Segmented => named(move "segmented", move "")
+    }
+}

@@ -107,7 +107,10 @@ struct BloodApp: App {
         #endif
     }
 
-    private var root: some View { NodeView(node: store.root, store: store).padding() }
+    /// A split view runs to the window's edges: padding would push it under the toolbar.
+    private var root: some View {
+        NodeView(node: store.root, store: store).padding(store.root.kind == "split" ? 0 : 16)
+    }
 }
 
 @_cdecl("bloodswift_ui_run")

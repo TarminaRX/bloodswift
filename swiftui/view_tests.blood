@@ -1,0 +1,187 @@
+namespace swiftui
+
+/// What a random tree sends. Each control carries a tag that its node also shows, so a walk that
+/// drifts sends a tag that doesn't match the node.
+@derive(Eq, Show)
+priv enum Sent {
+    Press(str)
+    Wrote(str, str)
+    Slid(str, f64)
+    Chose(str, u64)
+    Opened(str, Option<u64>)
+}
+
+priv fn wrote0(move t: str) -> Sent { .Wrote("0", t) }
+priv fn wrote1(move t: str) -> Sent { .Wrote("1", t) }
+priv fn slid0(v: f64) -> Sent { .Slid("0", v) }
+priv fn slid1(v: f64) -> Sent { .Slid("1", v) }
+priv fn chose0(i: u64) -> Sent { .Chose("0", i) }
+priv fn chose1(i: u64) -> Sent { .Chose("1", i) }
+priv fn opened0(move i: Option<u64>) -> Sent { .Opened("0", i) }
+priv fn opened1(move i: Option<u64>) -> Sent { .Opened("1", i) }
+
+/// A small random number below `n`.
+@overflow(wrap)
+priv fn pick(mut seed: u64, n: u64) -> u64 {
+    seed = seed * 6364136223846793005 + 1442695040888963407
+    (seed >> 33) % n
+}
+
+priv fn writer(k: u64) -> fn(move str) -> Sent { if k == 0 { wrote0 } else { wrote1 } }
+priv fn slider(k: u64) -> fn(f64) -> Sent { if k == 0 { slid0 } else { slid1 } }
+priv fn chooser(k: u64) -> fn(u64) -> Sent { if k == 0 { chose0 } else { chose1 } }
+priv fn opener(k: u64) -> fn(move Option<u64>) -> Sent { if k == 0 { opened0 } else { opened1 } }
+
+priv fn choices(k: u64, len: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..len { out.push("$k") }
+    out
+}
+
+priv fn kids(mut seed: u64, depth: u64, mut serial: u64) -> Vec<View<Sent>> {
+    let out: Vec<View<Sent>> = []
+    for _ in 0..pick(mut seed, 4) { out.push(random(mut seed, depth, mut serial)) }
+    out
+}
+
+/// Any tree, every variant included.
+priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
+    serial += 1
+    let k = pick(mut seed, 2)
+    // Only leaves once the tree is deep enough.
+    let kind = pick(mut seed, if depth == 0 { 17 } else { 25 })
+    let below = if depth == 0 { 0 } else { depth - 1 }
+    match kind {
+        0 => .Text("$serial")
+        1 => .Symbol("star")
+        2 => .Image("$serial")
+        3 => .Button("$serial", .Press("$serial"))
+        4 => .IconButton("trash", "$serial", .Press("$serial"))
+        5 => .Toggle("$serial", k == 0, .Press("$serial"))
+        6 => .Field("$k", "x", writer(k))
+        7 => .SecureField("$k", "", writer(k))
+        8 => .TextEditor("$k", writer(k))
+        9 => .Slider(0.5, .{ min: k.to_f64(), max: 5.0 }, slider(k))
+        10 => .Stepper("$k", 0.5, .{ min: 0.0, max: 5.0 }, slider(k))
+        11 => {
+            let len = pick(mut seed, 3)
+            .Picker("$k", choices(k, len), 0, chooser(k))
+        }
+        12 => .Progress(if k == 0 { .None } else { .Some(0.5) })
+        13 => .Spacer
+        14 => .Divider
+        15 => .Row([])
+        16 => .Split([], .None, opener(k), .Divider)
+        17 => .Row(kids(mut seed, below, mut serial))
+        18 => .Column(kids(mut seed, below, mut serial))
+        19 => {
+            let items: Vec<Item<Sent>> = []
+            for view in move kids(mut seed, below, mut serial) {
+                items.push(Item { key: items.len(), view })
+            }
+            .List(move items)
+        }
+        20 => .Scroll(random(mut seed, below, mut serial))
+        21 => .Form(kids(mut seed, below, mut serial))
+        22 => .Section("$serial", kids(mut seed, below, mut serial))
+        23 => {
+            let tabs: Vec<Tab> = []
+            for _ in 0..pick(mut seed, 3) { tabs.push(.{ title: "$k" }) }
+            let detail = random(mut seed, below, mut serial)
+            .Split(move tabs, .Some(0), opener(k), move detail)
+        }
+        _ => .Styled(random(mut seed, below, mut serial), [.Padding(1.0), .Disabled(false)])
+    }
+}
+
+/// What node `n` should send for the text "typed" and the number `value`.
+priv fn expected(n: Node, value: f64) -> Option<Sent> {
+    let first = n.options.get_view(0)
+    if n.kind == "button" || n.kind == "iconButton" || n.kind == "toggle" { return .Some(.Press(n.text.clone())) }
+    if n.kind == "field" || n.kind == "secure" { return .Some(.Wrote(n.prompt.clone(), "typed")) }
+    if n.kind == "editor" { return .Some(.Wrote(n.text.clone(), "typed")) }
+    if n.kind == "slider" { return .Some(.Slid("${n.args[0].to_u64()}", value)) }
+    if n.kind == "stepper" { return .Some(.Slid(n.text.clone(), value)) }
+    if n.kind == "picker" {
+        return if value >= 0.0 && value.to_u64() < n.options.len() {
+            .Some(.Chose(n.text.clone(), value.to_u64()))
+        } else {
+            .None
+        }
+    }
+    if n.kind == "split" {
+        // A split with no tabs has no title to tell its function by, so only its clearing is skipped.
+        let .Some(tag) = first else { return .None }
+        if value < 0.0 { return .Some(.Opened(tag.to_owned(), .None)) }
+        return if value.to_u64() < n.options.len() { .Some(.Opened(tag.to_owned(), .Some(value.to_u64()))) } else { .None }
+    }
+    .None
+}
+
+/// Every node, in the order of the JSON.
+priv fn flatten(move n: Node, mut out: Vec<Node>) {
+    let kids = std.mem.take(mut n.children)
+    out.push(move n)
+    for k in move kids { flatten(move k, mut out) }
+}
+
+priv fn send(v: View<Sent>, id: u64, value: f64) -> Option<Sent> {
+    let at: u64 = 0
+    message<Sent>(move v.clone(), Event { id, text: "typed", value }, mut at)
+}
+
+test "every node of a random tree gets its own control's message" {
+    let controls: u64 = 0
+    for start in 0u64..600 {
+        let seed = start
+        let serial: u64 = 0
+        let v = random(mut seed, 4, mut serial)
+        let at: u64 = 0
+        let nodes: Vec<Node> = []
+        flatten(to_node<Sent>(v, mut at), mut nodes)
+        assert nodes.len() == at
+        for i in 0..nodes.len() {
+            assert nodes[i].id == i
+            for value in [-1.0f64, 0.0, 1.0, 2.0] {
+                let want = expected(nodes[i], value)
+                // A split without tabs still sends its cleared selection.
+                if nodes[i].kind == "split" && nodes[i].options.is_empty() && value < 0.0 { continue }
+                if want.is_some() { controls += 1 }
+                assert send(v, i, value) == want
+            }
+        }
+        assert send(v, nodes.len(), 0.0).is_none()
+    }
+    // The generator must not have degenerated into bare labels.
+    assert controls > 1000
+}
+
+test "styles ride on their view, in order, without taking a number" {
+    let v: View<Sent> = .Column([
+        .Styled(.Styled(.Text("a"), [.Padding(8.0)]), [.Background(.Rgb(1, 2, 3)), .Fill]),
+        .Button("b", .Press("b")),
+    ])
+    let at: u64 = 0
+    let n = to_node<Sent>(v, mut at)
+    assert at == 3
+    let mods = n.children[0].mods
+    assert mods.len() == 3 && mods[0].name == "padding" && mods[1].name == "background" && mods[2].name == "fill"
+    assert mods[1].args.len() == 3 && mods[1].args[2] == 3.0
+    assert send(v, 2, 0.0) == .Some(.Press("b"))
+}
+
+test "empty fields stay out of the JSON" {
+    let at: u64 = 0
+    let v: View<Sent> = .Column([.Text("hi"), .Spacer, .Toggle("t", false, .Press("t"))])
+    assert std.json.encode<Node>(to_node<Sent>(v, mut at)) == r#"{"id":0,"kind":"column","children":[{"id":1,"kind":"text","text":"hi"},{"id":2,"kind":"spacer"},{"id":3,"kind":"toggle","text":"t","on":false}]}"#
+}
+
+test "a number that isn't one doesn't reach Swift" {
+    let zero = 0.0f64
+    let nan = zero / zero
+    let inf = 1.0 / zero
+    let v: View<Sent> = .Styled(.Column([.Progress(.Some(nan)), .Slider(inf, .{ min: 0.0, max: nan }, slid0)]), [.Width(inf)])
+    let at: u64 = 0
+    let json = std.json.encode<Node>(to_node<Sent>(v, mut at))
+    assert !json.contains("null") && !json.contains("NaN") && !json.contains("inf")
+}

@@ -1,0 +1,158 @@
+/// The JSON Swift draws a view from.
+namespace swiftui
+
+/// One node as Swift reads it. `id` is the node's place in a depth-first walk. Empty fields are left
+/// out, since the whole tree is sent on every event.
+@derive(std.Json)
+pub struct Node {
+    id: u64
+    /// Set on the children of a list; Swift uses `id` otherwise.
+    @std.Json(omit_empty)
+    key: Option<u64> = .None
+    kind: str
+    @std.Json(omit_empty)
+    text: str = ""
+    @std.Json(omit_empty)
+    prompt: str = ""
+    /// An SF Symbol name.
+    @std.Json(omit_empty)
+    icon: str = ""
+    @std.Json(omit_empty)
+    on: Option<bool> = .None
+    @std.Json(omit_empty)
+    value: Option<f64> = .None
+    /// Min, max and step of a slider or stepper.
+    @std.Json(omit_empty)
+    args: Vec<f64> = []
+    /// A picker's choices or a sidebar's titles.
+    @std.Json(omit_empty)
+    options: Vec<str> = []
+    /// A sidebar's symbols, one per title.
+    @std.Json(omit_empty)
+    icons: Vec<str> = []
+    @std.Json(omit_empty)
+    mods: Vec<Mod> = []
+    @std.Json(omit_empty)
+    children: Vec<Node> = []
+}
+
+/// What Swift sends when the user touches node `id`.
+@derive(std.Json)
+pub struct Event { id: u64, text: str, value: f64 }
+
+/// JSON has no infinity or NaN, and Swift stops on what is written instead, so they become 0.
+priv fn finite(x: f64) -> f64 { if x - x == 0.0 { x } else { 0.0 } }
+
+priv fn node(id: u64, move kind: str) -> Node { Node { id, kind } }
+
+priv fn labelled(id: u64, move kind: str, text: str) -> Node {
+    let n = node(id, move kind)
+    n.text = text.clone()
+    n
+}
+
+priv fn input(id: u64, move kind: str, prompt: str, text: str) -> Node {
+    let n = labelled(id, move kind, text)
+    n.prompt = prompt.clone()
+    n
+}
+
+priv fn ranged(id: u64, move kind: str, value: f64, range: Range) -> Node {
+    let n = node(id, move kind)
+    n.value = .Some(finite(value))
+    n.args = [finite(range.min), finite(range.max), finite(range.step)]
+    n
+}
+
+priv fn parent<M>(id: u64, move kind: str, kids: Vec<View<M>>, mut next: u64) -> Node {
+    let n = node(id, move kind)
+    for k in kids { n.children.push(to_node<M>(k, mut next)) }
+    n
+}
+
+/// Numbers and flattens `v` for Swift. Call with `next` at 0. [[message]] repeats this walk.
+pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
+    // Styles are not nodes of their own: they ride on the view they wrap.
+    if v is .Styled(inner, styles) {
+        let n = to_node<M>(inner, mut next)
+        for s in styles { n.mods.push(modifier(s)) }
+        return n
+    }
+    let id = next
+    next += 1
+    match v {
+        .Text(s) => labelled(id, move "text", s)
+        .Symbol(name) => {
+            let n = node(id, move "symbol")
+            n.icon = name.clone()
+            n
+        }
+        .Image(path) => labelled(id, move "image", path)
+        .Button(label, _) => labelled(id, move "button", label)
+        .IconButton(icon, label, _) => {
+            let n = labelled(id, move "iconButton", label)
+            n.icon = icon.clone()
+            n
+        }
+        .Toggle(label, on, _) => {
+            let n = labelled(id, move "toggle", label)
+            n.on = .Some(on)
+            n
+        }
+        .Field(prompt, text, _) => input(id, move "field", prompt, text)
+        .SecureField(prompt, text, _) => input(id, move "secure", prompt, text)
+        .TextEditor(text, _) => labelled(id, move "editor", text)
+        .Slider(value, range, _) => ranged(id, move "slider", value, range)
+        .Stepper(label, value, range, _) => {
+            let n = ranged(id, move "stepper", value, range)
+            n.text = label.clone()
+            n
+        }
+        .Picker(label, options, selected, _) => {
+            let n = labelled(id, move "picker", label)
+            n.options = options.clone()
+            n.value = .Some(selected.to_f64())
+            n
+        }
+        .Progress(done) => {
+            let n = node(id, move "progress")
+            if done is .Some(f) { n.value = .Some(finite(f)) }
+            n
+        }
+        .Spacer => node(id, move "spacer")
+        .Divider => node(id, move "divider")
+        .Row(kids) => parent<M>(id, move "row", kids, mut next)
+        .Column(kids) => parent<M>(id, move "column", kids, mut next)
+        .List(items) => {
+            let n = node(id, move "list")
+            for item in items {
+                let child = to_node<M>(item.view, mut next)
+                child.key = .Some(item.key)
+                n.children.push(move child)
+            }
+            n
+        }
+        .Scroll(inner) => {
+            let n = node(id, move "scroll")
+            n.children.push(to_node<M>(inner, mut next))
+            n
+        }
+        .Form(kids) => parent<M>(id, move "form", kids, mut next)
+        .Section(title, kids) => {
+            let n = parent<M>(id, move "section", kids, mut next)
+            n.text = title.clone()
+            n
+        }
+        .Split(tabs, selected, _, detail) => {
+            let n = node(id, move "split")
+            for t in tabs {
+                n.options.push(t.title.clone())
+                n.icons.push(t.icon.clone())
+            }
+            if selected is .Some(i) { n.value = .Some(i.to_f64()) }
+            n.children.push(to_node<M>(detail, mut next))
+            n
+        }
+        .Styled(_, _) => node(id, move "text") // handled above
+    }
+}
