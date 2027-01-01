@@ -81,35 +81,3 @@ test "Swift round trips reach Blood state at 0 and 500 tasks" {
         assert after.tasks.len() == size
     }
 }
-
-/// Saves, reloads and breaks a list in `d`, returning what went wrong first. It returns rather than
-/// asserts so the caller can still clean up.
-priv fn exercise_store(d: foundation.Defaults) -> str needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
-    if !load(d).tasks.is_empty() { return "not empty at first" }
-    let s = start()
-    add(mut s, move "Buy milk 🥛 \"now\"")
-    add(mut s, move "b")
-    let _ = click(mut s, "b")
-    let _ = send(mut s, swiftui.Event { id: 3, text: "half typed", value: 0.0 })
-    save(d, s)
-    let back = load(d)
-    if std.json.encode<State>(back) != std.json.encode<State>(s) { return "came back different" }
-    // A new task must not reuse a key.
-    add(mut back, move "c")
-    if back.tasks[2].key != 3 { return "key reused" }
-    d.set_str("state", "{broken")
-    if !load(d).tasks.is_empty() { return "broken list loaded" }
-    if d.get_str("unreadable") != .Some("{broken") { return "broken list lost" }
-    ""
-}
-
-test "the list survives a restart, and one that can't be read is kept aside" {
-    provide { foundation.ObjC, foundation.Live } {
-        let .Some(d) = foundation.Defaults.suite("dev.bloodswift.tests.todo") else { assert false }
-        let failed = exercise_store(d)
-        d.remove("state")
-        d.remove("unreadable")
-        d.close()
-        assert failed == ""
-    }
-}

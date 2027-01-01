@@ -1,18 +1,171 @@
-/// `UserDefaults`: small settings that survive restarts. Not for secrets; use the keychain.
-///
-/// A getter gives `.None` when the key is absent or holds another kind of value, so a missing
-/// number never reads as 0.
+/// Saved settings: small values that survive restarts, kept by `UserDefaults`. Not for secrets; use the
+/// keychain.
 namespace foundation
 
-@derive(Copy)
-pub struct NsUserDefaults {}
-@derive(Copy)
-pub struct NsData {}
+/// A getter gives `.None` when the key is absent or holds another kind of value, so a missing number
+/// never reads as 0. `get_float` also reads a stored integer.
+///
+/// To keep a whole value, use [[Defaults.save]] and [[Defaults.load]].
+pub service Defaults {
+    fn get_str(key: str) -> Option<str>;
+    fn get_int(key: str) -> Option<i64>;
+    fn get_float(key: str) -> Option<f64>;
+    fn get_bool(key: str) -> Option<bool>;
+    fn get_bytes(key: str) -> Option<Vec<u8>>;
+    fn set_str(key: str, value: str);
+    fn set_int(key: str, value: i64);
+    fn set_float(key: str, value: f64);
+    fn set_bool(key: str, value: bool);
+    fn set_bytes(key: str, value: [u8]);
+    fn remove(key: str);
+}
 
-/// An open settings domain. `close` it when done.
-pub linear struct Defaults { priv ns: objc.Retained<NsUserDefaults> }
+/// A domain name for [[Defaults.Suite]], made by [[suite]]. Its own type because Blood lets the block
+/// behind `swiftui.App.run` capture only plain values from a layer, and a `str` is not one.
+@derive(Copy)
+pub struct SuiteName { priv bytes: [u8; 255], priv len: u64 }
 
-pub extern service DefaultsSys {
+/// `name` for [[Defaults.Suite]]. Apple keeps a domain in a file of that name, so one longer than 255
+/// bytes could never be saved; it counts as `""`, the app's own settings.
+pub fn suite(name: str) -> SuiteName {
+    let out = SuiteName { bytes: [0; 255], len: 0 }
+    if name.len() <= 255 {
+        let bytes = std.bytes.of_str(name)
+        for i in 0..name.len() { out.bytes[i] = bytes[i] }
+        out.len = name.len()
+    }
+    out
+}
+
+priv fn SuiteName.text(s: SuiteName) -> str {
+    std.bytes.to_str(s.bytes[..s.len]) ?? ""
+}
+
+/// Stores `value` as JSON.
+pub fn Defaults.save<T: std.Json>(key: str, value: T) needs { Defaults } {
+    Defaults.set_str(key, std.json.encode<T>(value))
+}
+
+/// What [[Defaults.save]] stored. A value `T` can no longer read, such as one saved before `T` gained a
+/// field that isn't an `Option`, is copied to `<key>.unreadable` so that the next `save` can't destroy
+/// it, and gives `.None`.
+pub fn Defaults.load<T: std.Json>(key: str) -> Option<T> needs { Defaults } {
+    let .Some(json) = Defaults.get_str(key) else { return .None }
+    try { .Some(std.json.decode<T>(json)?) } catch {
+        std.json.Bad { .. } => {
+            Defaults.set_str("$key.unreadable", json)
+            .None
+        }
+    }
+}
+
+/// The app's own settings, the ones `defaults read <bundle id>` shows.
+pub layer Defaults.Live: Defaults needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn get_str(key: str) -> Option<str> { read_str("", key) }
+    fn get_int(key: str) -> Option<i64> { read_int("", key) }
+    fn get_float(key: str) -> Option<f64> { read_float("", key) }
+    fn get_bool(key: str) -> Option<bool> { read_bool("", key) }
+    fn get_bytes(key: str) -> Option<Vec<u8>> { read_bytes("", key) }
+    fn set_str(key: str, value: str) { write_str("", key, value) }
+    fn set_int(key: str, value: i64) { write_int("", key, value) }
+    fn set_float(key: str, value: f64) { write_float("", key, value) }
+    fn set_bool(key: str, value: bool) { write_bool("", key, value) }
+    fn set_bytes(key: str, value: [u8]) { write_bytes("", key, value) }
+    fn remove(key: str) { erase("", key) }
+}
+
+/// A named domain instead of the app's own, for settings shared between apps. A plain Mac program has no
+/// bundle id to keep settings under, so it wants this too. A name Apple refuses, such as the app's own
+/// bundle id, means the app's own settings.
+///
+/// It overrides the one in [[Live]]:
+/// `provide { swiftui.Live, foundation.Live, foundation.Defaults.Suite(foundation.suite("dev.example.notes")) } { .. }`
+pub layer Defaults.Suite(move suite: SuiteName): Defaults needs { Defaults, DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn get_str(key: str) -> Option<str> { read_str(suite.text(), key) }
+    fn get_int(key: str) -> Option<i64> { read_int(suite.text(), key) }
+    fn get_float(key: str) -> Option<f64> { read_float(suite.text(), key) }
+    fn get_bool(key: str) -> Option<bool> { read_bool(suite.text(), key) }
+    fn get_bytes(key: str) -> Option<Vec<u8>> { read_bytes(suite.text(), key) }
+    fn set_str(key: str, value: str) { write_str(suite.text(), key, value) }
+    fn set_int(key: str, value: i64) { write_int(suite.text(), key, value) }
+    fn set_float(key: str, value: f64) { write_float(suite.text(), key, value) }
+    fn set_bool(key: str, value: bool) { write_bool(suite.text(), key, value) }
+    fn set_bytes(key: str, value: [u8]) { write_bytes(suite.text(), key, value) }
+    fn remove(key: str) { erase(suite.text(), key) }
+}
+
+/// Settings that live only as long as the `provide`, for tests.
+pub layer Defaults.Memory: Defaults {
+    let items: u64 = new_items()
+    defer drop_items(items)
+    fn get_str(key: str) -> Option<str> {
+        let .Some(.Str(v)) = recall(items, key) else { return .None }
+        .Some(v.clone())
+    }
+    fn get_int(key: str) -> Option<i64> {
+        let .Some(.Int(v)) = recall(items, key) else { return .None }
+        .Some(v)
+    }
+    fn get_float(key: str) -> Option<f64> {
+        match recall(items, key) {
+            .Some(.Float(v)) => .Some(v)
+            .Some(.Int(v)) => .Some(v.to_f64())
+            _ => .None
+        }
+    }
+    fn get_bool(key: str) -> Option<bool> {
+        let .Some(.Bool(v)) = recall(items, key) else { return .None }
+        .Some(v)
+    }
+    fn get_bytes(key: str) -> Option<Vec<u8>> {
+        let .Some(.Bytes(v)) = recall(items, key) else { return .None }
+        .Some(v.clone())
+    }
+    fn set_str(key: str, value: str) { remember(items, key, .Str(value.clone())) }
+    fn set_int(key: str, value: i64) { remember(items, key, .Int(value)) }
+    fn set_float(key: str, value: f64) { remember(items, key, .Float(value)) }
+    fn set_bool(key: str, value: bool) { remember(items, key, .Bool(value)) }
+    fn set_bytes(key: str, value: [u8]) { remember(items, key, .Bytes(value.to_vec())) }
+    fn remove(key: str) { forget(items, key) }
+}
+
+priv enum Value { Str(str), Int(i64), Float(f64), Bool(bool), Bytes(Vec<u8>) }
+
+// A `std.hot` handle, not a `Shared<Mutex<_>>`: a number is all a block can capture. One thread at a
+// time may use it, and a second one traps rather than races.
+priv fn new_items() -> u64 {
+    std.hot.box_new_shared<Map<str, Value>>(Map.new())
+}
+
+priv fn drop_items(items: u64) {
+    std.hot.box_drop<Map<str, Value>>(items)
+}
+
+priv fn recall(items: u64, key: str) -> Option<Value> {
+    std.hot.with_box_mut<Map<str, Value>, Option<Value>>(items, |mut m: Map<str, Value>| -> Option<Value> {
+        let .Some(v) = m.get_view_str(key) else { return .None }
+        .Some(v.to_owned())
+    })
+}
+
+priv fn remember(items: u64, key: str, move value: Value) {
+    std.hot.with_box_mut<Map<str, Value>, ()>(items, |mut m: Map<str, Value>| {
+        let _ = m.insert(key.clone(), value.clone())
+    })
+}
+
+priv fn forget(items: u64, key: str) {
+    std.hot.with_box_mut<Map<str, Value>, ()>(items, |mut m: Map<str, Value>| {
+        let _ = m.remove(key)
+    })
+}
+
+@derive(Copy)
+priv struct NsUserDefaults {}
+@derive(Copy)
+priv struct NsData {}
+
+priv extern service DefaultsSys {
     @objc_class("NSUserDefaults") priv fn cls() -> objc.ObjcClass
     @objc("standardUserDefaults") priv fn standard(c: objc.ObjcClass) -> objc.Id<NsUserDefaults>
     @objc("alloc") priv fn alloc(c: objc.ObjcClass) -> objc.Id<NsUserDefaults>
@@ -34,6 +187,7 @@ pub extern service DefaultsSys {
 
     @objc_class("NSData") priv fn data_cls() -> objc.ObjcClass
     @objc("dataWithBytes:length:") priv fn new_data(c: objc.ObjcClass, @ptr bytes: [u8], len: u64) -> objc.Id<NsData>
+    @objc("dataUsingEncoding:") priv fn encoded(s: objc.Id<objc.NsString>, encoding: u64) -> Option<objc.Id<NsData>>
     @objc("length") priv fn length(d: objc.Id<NsData>) -> u64
     @objc("getBytes:length:") priv fn copy_bytes(d: objc.Id<NsData>, @ptr mut out: [u8], len: u64)
 
@@ -48,38 +202,31 @@ pub extern service DefaultsSys {
 @derive(Copy)
 priv enum Kind { Missing, Str, Int, Float, Bool, Data, Other }
 
-/// The app's own settings, the ones `defaults read <bundle id>` shows.
-pub fn Defaults.standard() -> Defaults needs { DefaultsSys, objc.AutoreleasePool, objc.ObjcArc } {
-    objc.with_autorelease_pool() {
-        let shared = DefaultsSys.standard(DefaultsSys.cls())
-        defer objc.end_autoreleased(move shared)
-        Defaults { ns: objc.retain(shared) }
-    }
-}
-
-/// A named domain, for settings shared between apps or kept apart from the app's own.
-/// `.None` for a name Apple refuses: empty, the global domain or the app's own bundle id.
-pub fn Defaults.suite(name: str) -> Option<Defaults> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
-    if name.is_empty() { return .None }
-    objc.with_autorelease_pool() {
-        let ns_name = to_ns(name)
-        defer objc.release(move ns_name)
+/// The settings of `suite`, or the app's own for `""` and for a name Apple refuses.
+priv fn open(suite: str) -> objc.Retained<NsUserDefaults> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if !suite.is_empty() {
+        let name = to_ns(suite)
+        defer objc.release(move name)
         let raw = DefaultsSys.alloc(DefaultsSys.cls())
         defer objc.end_autoreleased(move raw)
-        let made = objc.with_id(ns_name) { n => DefaultsSys.init_suite(raw, n) }
-        let .Some(ns) = made else { return .None }
-        .Some(Defaults { ns })
+        let made = objc.with_id(name) { n => DefaultsSys.init_suite(raw, n) }
+        if move made is .Some(d) { return move d }
     }
+    let shared = DefaultsSys.standard(DefaultsSys.cls())
+    defer objc.end_autoreleased(move shared)
+    objc.retain(shared)
 }
 
-pub fn Defaults.close(move d: Defaults) needs { objc.ObjcArc } {
-    let Defaults { ns } = d
-    objc.release(move ns)
+/// Lends [[open]]'s settings to `f`.
+priv fn with_store<R>(suite: str, f: |objc.Id<NsUserDefaults>| -> R from { f }) -> R needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let store = open(suite)
+    defer objc.release(move store)
+    objc.with_id(store, f)
 }
 
-/// Lends `key` to `f` as an `NSString`.
-priv fn with_key<R>(key: str, f: |objc.Id<objc.NsString>| -> R from { f }) -> R needs { StringSys, objc.AutoreleasePool, objc.ObjcArc } {
-    let ns = to_ns(key)
+/// Lends `text` to `f` as an `NSString`.
+priv fn with_string<R>(text: str, f: |objc.Id<objc.NsString>| -> R from { f }) -> R needs { StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let ns = to_ns(text)
     defer objc.release(move ns)
     objc.with_id(ns, f)
 }
@@ -99,20 +246,30 @@ priv fn kind_at(s: objc.Id<NsUserDefaults>, k: objc.Id<objc.NsString>) -> Kind n
     kind_of(o)
 }
 
-pub fn Defaults.get_str(d: Defaults, key: str) -> Option<str> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn bytes_of(data: objc.Id<NsData>) -> Vec<u8> needs { DefaultsSys } {
+    let len = DefaultsSys.length(data)
+    let out: Vec<u8> = Vec.filled(len, 0)
+    DefaultsSys.copy_bytes(data, mut out, len)
+    out
+}
+
+priv fn read_str(suite: str, key: str) -> Option<str> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let .Str = kind_at(s, k) else { return .None }
             let .Some(value) = DefaultsSys.string(s, k) else { return .None }
             defer objc.end_autoreleased(move value)
-            .Some(from_ns(value))
+            // Through `NSData`, as `UTF8String` would stop at a NUL.
+            let .Some(data) = DefaultsSys.encoded(value, UTF8) else { return .None }
+            defer objc.end_autoreleased(move data)
+            .Some(std.bytes.to_str(bytes_of(data)) ?? "")
         } }
     }
 }
 
-pub fn Defaults.get_int(d: Defaults, key: str) -> Option<i64> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_int(suite: str, key: str) -> Option<i64> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let .Some(o) = DefaultsSys.object(s, k) else { return .None }
             defer objc.end_autoreleased(move o)
             let .Int = kind_of(o) else { return .None }
@@ -121,10 +278,9 @@ pub fn Defaults.get_int(d: Defaults, key: str) -> Option<i64> needs { DefaultsSy
     }
 }
 
-/// Also reads a stored integer.
-pub fn Defaults.get_float(d: Defaults, key: str) -> Option<f64> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_float(suite: str, key: str) -> Option<f64> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let .Some(o) = DefaultsSys.object(s, k) else { return .None }
             defer objc.end_autoreleased(move o)
             match kind_of(o) {
@@ -135,9 +291,9 @@ pub fn Defaults.get_float(d: Defaults, key: str) -> Option<f64> needs { Defaults
     }
 }
 
-pub fn Defaults.get_bool(d: Defaults, key: str) -> Option<bool> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_bool(suite: str, key: str) -> Option<bool> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let .Some(o) = DefaultsSys.object(s, k) else { return .None }
             defer objc.end_autoreleased(move o)
             let .Bool = kind_of(o) else { return .None }
@@ -146,51 +302,44 @@ pub fn Defaults.get_bool(d: Defaults, key: str) -> Option<bool> needs { Defaults
     }
 }
 
-pub fn Defaults.get_bytes(d: Defaults, key: str) -> Option<Vec<u8>> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_bytes(suite: str, key: str) -> Option<Vec<u8>> needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let .Data = kind_at(s, k) else { return .None }
             let .Some(value) = DefaultsSys.data(s, k) else { return .None }
             defer objc.end_autoreleased(move value)
-            let len = DefaultsSys.length(value)
-            let out: Vec<u8> = Vec.filled(len, 0)
-            DefaultsSys.copy_bytes(value, mut out, len)
-            .Some(out)
+            .Some(bytes_of(value))
         } }
     }
 }
 
-pub fn Defaults.set_str(d: Defaults, key: str, value: str) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn write_str(suite: str, key: str, value: str) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
-            let ns = to_ns(value)
-            defer objc.release(move ns)
-            objc.with_id(ns) { v => DefaultsSys.set_string(s, v, k) }
-        } }
+        with_store(suite) { s => with_string(key) { k => with_string(value) { v => DefaultsSys.set_string(s, v, k) } } }
     }
 }
 
-pub fn Defaults.set_int(d: Defaults, key: str, value: i64) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn write_int(suite: str, key: str, value: i64) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k => DefaultsSys.set_int(s, value, k) } }
+        with_store(suite) { s => with_string(key) { k => DefaultsSys.set_int(s, value, k) } }
     }
 }
 
-pub fn Defaults.set_float(d: Defaults, key: str, value: f64) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn write_float(suite: str, key: str, value: f64) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k => DefaultsSys.set_float(s, value, k) } }
+        with_store(suite) { s => with_string(key) { k => DefaultsSys.set_float(s, value, k) } }
     }
 }
 
-pub fn Defaults.set_bool(d: Defaults, key: str, value: bool) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn write_bool(suite: str, key: str, value: bool) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k => DefaultsSys.set_bool(s, value, k) } }
+        with_store(suite) { s => with_string(key) { k => DefaultsSys.set_bool(s, value, k) } }
     }
 }
 
-pub fn Defaults.set_bytes(d: Defaults, key: str, value: [u8]) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn write_bytes(suite: str, key: str, value: [u8]) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k =>
+        with_store(suite) { s => with_string(key) { k =>
             let data = DefaultsSys.new_data(DefaultsSys.data_cls(), value, value.len())
             defer objc.end_autoreleased(move data)
             DefaultsSys.set_data(s, data, k)
@@ -198,8 +347,8 @@ pub fn Defaults.set_bytes(d: Defaults, key: str, value: [u8]) needs { DefaultsSy
     }
 }
 
-pub fn Defaults.remove(d: Defaults, key: str) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn erase(suite: str, key: str) needs { DefaultsSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        objc.with_id(d.ns) { s => with_key(key) { k => DefaultsSys.remove(s, k) } }
+        with_store(suite) { s => with_string(key) { k => DefaultsSys.remove(s, k) } }
     }
 }

@@ -211,6 +211,15 @@ stage_ios() {
     blood build "$space" --emit staticlib --target ios-arm64 --emit-header "$stage/app.h" -o "$stage/libapp.a") ||
     die 'The app did not build for the iPhone; see above.'
 
+  # `package.blood`'s link settings don't reach an iPhone, so the library's C joins the app's archive
+  # here. -fmodules makes each object name its own frameworks, and the linker takes only those used.
+  for c in "$stage"/src/lib/*/c/*.c; do
+    [ -f "$c" ] || continue
+    object=$stage/$(basename "$c" .c).o
+    xcrun -sdk iphoneos clang -arch arm64 "-miphoneos-version-min=$ios" -fmodules -O2 -c "$c" -o "$object" &&
+      xcrun ar rs "$stage/libapp.a" "$object" 2>/dev/null || die "Couldn't compile $(basename "$c") for the iPhone."
+  done
+
   rsync -a --delete "$home/ios/App.xcodeproj/" "$stage/App.xcodeproj/"
   rsync -a --delete "$home/ios/app/" "$stage/app/"
   cp "$home/ios/Info.plist" "$stage/"

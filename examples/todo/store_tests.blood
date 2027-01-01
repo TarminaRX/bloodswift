@@ -1,0 +1,48 @@
+namespace todo
+
+test "the list survives a restart, and one that can't be read is kept aside" {
+    provide { foundation.Defaults.Memory } {
+        assert load().tasks.is_empty()
+        save(State { draft: "half", tasks: [Task { key: 1, title: "Buy milk", done: true }], next_key: 2, size: 20.0 })
+        let back = load()
+        assert back.draft == "half" && back.next_key == 2 && back.size == 20.0
+        assert back.tasks.len() == 1 && back.tasks[0].title == "Buy milk" && back.tasks[0].done
+
+        foundation.Defaults.set_str("state", "{broken")
+        assert load().tasks.is_empty()
+        assert foundation.Defaults.get_str("state.unreadable") == .Some("{broken")
+    }
+}
+
+/// Byte for byte what earlier versions saved. People have lists in this form.
+test "a list saved by an earlier version still loads" {
+    let old = r#"{"draft":"half \"typed\"","tasks":[{"key":1,"title":"Buy milk 🥛 \"now\"\n\\x","done":false},{"key":2,"title":"b","done":true}],"next_key":3,"size":14.0}"#
+    provide { foundation.Defaults.Memory } {
+        foundation.Defaults.set_str("state", old)
+        let s = load()
+        assert s.draft == "half \"typed\"" && s.next_key == 3 && s.size == 14.0
+        assert s.tasks.len() == 2 && s.tasks[0].title == "Buy milk 🥛 \"now\"\n\\x" && !s.tasks[0].done
+        assert s.tasks[1].key == 2 && s.tasks[1].done
+        save(s)
+        assert foundation.Defaults.get_str("state") == .Some(old)
+    }
+}
+
+/// Wired like `main`: the event goes through Swift into the block, which saves with the settings
+/// around it. No window opens.
+test "a change made in the app is saved" {
+    provide { std.sys.Host, swiftui.Live, foundation.Defaults.Memory } {
+        let s = start()
+        let at: u64 = 0
+        let slider = swiftui.to_node<Msg>(view(s), mut at).children[3].children[1].id
+        let app = swiftui.App.new<State, Msg>(move s)
+        let _ = swiftui.bench(move swiftui.Sys.turns() { op, arg =>
+            app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c =>
+                update(mut s, move m, mut c)
+                save(s)
+            })
+        }, slider, 1)
+        assert app.finish().size == 10.0
+        assert load().size == 10.0
+    }
+}

@@ -14,8 +14,8 @@ Blood is pre-alpha, and so is this.
 | Package | What it does | iPhone |
 |---|---|---|
 | [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
-| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
-| [`security/`](security) | Keychain passwords, secure random bytes | not yet |
+| [`foundation/`](foundation) | Saved settings, system info, bundle, locale, dates, standard folders | yes |
+| [`security/`](security) | Keychain passwords and tokens | yes |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
 
 ## Try it
@@ -129,6 +129,33 @@ let _ = cmds.send(s.socket, "hello")
 
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
+## Reaching the outside
+
+Each thing an app can use is one service. A function names what it uses, and `provide` chooses the real
+thing or a stand-in:
+
+```blood
+fn remember(s: State) needs { foundation.Defaults } {
+    foundation.Defaults.save<State>("state", s)
+}
+
+test "the list survives a restart" {
+    provide { foundation.Defaults.Memory } { .. } // no settings are touched
+}
+```
+
+| Service | Stand-in for tests |
+|---|---|
+| `foundation.Defaults`: saved settings, with `save` and `load` for whole values | `.Memory` |
+| `foundation.System`, `.Bundle`, `.Locale`, `.Dates`, `.Folders` | `.Stub` |
+| `security.Keychain`: passwords and tokens | `.Memory` |
+| `appkit.Dialogs`: alerts, questions, file panels | `.Stub([.Click("Yes")])`, answers in advance |
+| `appkit.Clipboard`, `.Workspace`, `.Dock` | `.Memory` |
+| `appkit.Screens`, `.Appearance` | `.Fixed` |
+
+`provide { swiftui.Live, foundation.Live, security.Live, appkit.Live }` gives the real ones, or any of them. Random bytes and the host
+name come from Blood's own `std.sys.Random` and `std.sys.Env`.
+
 ## On an iPhone
 
 Plug in an unlocked iPhone with iOS 17 or later, and in your app's folder:
@@ -145,6 +172,15 @@ only three can be on the phone, and you can make only a few new ids a week. `BUN
 iphone` reuses one, replacing that app. `DEVICE=<udid>` and `TEAM_ID=<id>` pick a phone and a team.
 
 `ios/build.sh` does the same for an example: the to-do app, or `ios/build.sh live`.
+
+Some things differ there:
+
+- `std.sys.Env.hostname` says `localhost`.
+- `foundation.Folders` are the app's own, and their paths change with each install.
+- A keychain item belongs to the app alone, can't be read while the phone is locked, and stays when the
+  app is deleted.
+- `foundation.Defaults.Suite` with the app's own bundle id means the app's own settings, and sharing a
+  suite between apps needs an app group.
 
 Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
 phones. If a new Blood version needs more, the app will link and then fail to open.

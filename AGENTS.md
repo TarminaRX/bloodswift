@@ -64,6 +64,10 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - A closure that captures can't be stored. `fn(T) -> R` values can, and `{ move t => .Draft(t) }` is one.
   `std.hot` boxes refuse even those.
 - Services reach a closure from where it is written, so an `update` with services is passed as a closure.
+- The `move` block behind `app.run` or `swiftui.bench` can't capture a layer that holds a `str` or a
+  `Shared`: the build fails with "invalid BIR", though `check` and `test` pass. A layer holds a number
+  instead (`foundation.suite`, the `std.hot` handle in `Defaults.Memory`), and `Stub`s stay out of it.
+- A closure can't call a closure parameter from inside a second closure; pass the parameter on whole.
 - A generic value returned from a borrow counts as borrowing it. Consume with `move`, or say `from {}`.
 - Two test files in one package share a namespace: helper names must differ.
 - Nothing fallible (`?`) may run while a forked task is open.
