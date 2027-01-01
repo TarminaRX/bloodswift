@@ -13,7 +13,7 @@ Package {
             "stringForKey:", "dataForKey:", "setObject:forKey:", "setInteger:forKey:",
             "setDouble:forKey:", "setBool:forKey:", "removeObjectForKey:", "longLongValue",
             "doubleValue", "boolValue", "NSData", "dataWithBytes:length:", "length",
-            "getBytes:length:", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID",
+            "getBytes:length:", "dataUsingEncoding:", "CFGetTypeID", "CFStringGetTypeID", "CFNumberGetTypeID",
             "CFBooleanGetTypeID", "CFDataGetTypeID", "CFNumberIsFloatType",
             // bundle.blood
             "NSBundle", "mainBundle", "bundleIdentifier", "objectForInfoDictionaryKey:", "resourcePath",

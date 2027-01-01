@@ -3,8 +3,8 @@ namespace foundation
 
 priv extern service TestSys {
     @objc_class("NSUserDefaults") fn defaults_cls() -> objc.ObjcClass
-    @objc("standardUserDefaults") fn standard(c: objc.ObjcClass) -> objc.Id<NsUserDefaults>
-    @objc("removePersistentDomainForName:") fn remove_domain(d: objc.Id<NsUserDefaults>, name: objc.Id<objc.NsString>)
+    @objc("standardUserDefaults") fn standard(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("removePersistentDomainForName:") fn remove_domain(d: objc.Id<objc.AnyObj>, name: objc.Id<objc.NsString>)
     @objc_class("NSBundle") fn bundle_cls() -> objc.ObjcClass
     @objc("bundleWithPath:") fn bundle_at(c: objc.ObjcClass, path: objc.Id<objc.NsString>) -> objc.Id<NsBundle>
 }
@@ -35,76 +35,119 @@ test "process info matches sysctl and sw_vers" {
     }
 }
 
-/// Runs every defaults call against `suite`, returning what went wrong first. It returns rather
-/// than asserts so the caller can still remove the suite.
-priv fn exercise_defaults(d: Defaults, suite: str) -> str needs { DefaultsSys, StringSys, std.sys.Process, objc.AutoreleasePool, objc.ObjcArc } {
-    if d.get_str("absent").is_some() || d.get_int("absent").is_some() || d.get_float("absent").is_some() { return "absent" }
-    if d.get_bool("absent").is_some() || d.get_bytes("absent").is_some() { return "absent" }
+/// Every settings call, returning what went wrong first. The same run checks `Live` and `Memory`, so
+/// the stand-in can't drift. It returns rather than asserts so the caller can still remove the suite.
+priv fn exercise_defaults() -> str needs { Defaults } {
+    if Defaults.get_str("absent").is_some() || Defaults.get_int("absent").is_some() { return "absent" }
+    if Defaults.get_float("absent").is_some() || Defaults.get_bool("absent").is_some() { return "absent" }
+    if Defaults.get_bytes("absent").is_some() || Defaults.load<u64>("absent").is_some() { return "absent" }
+    Defaults.remove("absent")
 
-    d.set_str("s", "héllo 👋")
-    d.set_int("i", -9007199254740993)
-    d.set_float("f", 1.5)
-    d.set_bool("b", false)
-    d.set_bytes("y", [0u8, 1, 255])
-    d.set_bytes("empty", [])
-    if d.get_str("s") != .Some("héllo 👋") { return "str" }
-    if d.get_int("i") != .Some(-9007199254740993) { return "int" }
-    if d.get_float("f") != .Some(1.5) || d.get_float("i").is_none() { return "float" }
-    if d.get_bool("b") != .Some(false) { return "bool" }
-    let .Some(bytes) = d.get_bytes("y") else { return "bytes absent" }
+    Defaults.set_str("s", "héllo 👋")
+    Defaults.set_str("nul", "a\0b")
+    Defaults.set_str("nothing", "")
+    Defaults.set_int("i", -9007199254740993)
+    Defaults.set_float("f", 1.5)
+    Defaults.set_float("whole", 2.0)
+    Defaults.set_bool("b", false)
+    Defaults.set_bytes("y", [0u8, 1, 255])
+    Defaults.set_bytes("empty", [])
+    if Defaults.get_str("s") != .Some("héllo 👋") { return "str" }
+    if Defaults.get_str("nul") != .Some("a\0b") { return "str with NUL" }
+    if Defaults.get_str("nothing") != .Some("") { return "empty str" }
+    if Defaults.get_int("i") != .Some(-9007199254740993) { return "int" }
+    if Defaults.get_float("f") != .Some(1.5) || Defaults.get_float("whole") != .Some(2.0) { return "float" }
+    if Defaults.get_float("i").is_none() { return "float of int" }
+    if Defaults.get_bool("b") != .Some(false) { return "bool" }
+    let .Some(bytes) = Defaults.get_bytes("y") else { return "bytes absent" }
     if bytes.len() != 3 || bytes[0] != 0 || bytes[2] != 255 { return "bytes" }
-    let .Some(empty) = d.get_bytes("empty") else { return "empty bytes absent" }
+    let .Some(empty) = Defaults.get_bytes("empty") else { return "empty bytes absent" }
     if !empty.is_empty() { return "empty bytes" }
 
     // Another kind of value is not silently converted.
-    if d.get_int("s").is_some() || d.get_int("f").is_some() || d.get_int("b").is_some() { return "int of other" }
-    if d.get_str("i").is_some() || d.get_bool("i").is_some() || d.get_float("b").is_some() { return "other" }
+    if Defaults.get_int("s").is_some() || Defaults.get_int("whole").is_some() || Defaults.get_int("b").is_some() { return "int of other" }
+    if Defaults.get_str("i").is_some() || Defaults.get_bool("i").is_some() || Defaults.get_float("b").is_some() { return "other" }
+    if Defaults.get_str("y").is_some() || Defaults.get_bytes("s").is_some() { return "bytes and str" }
 
-    // Written here, read by `defaults`.
-    if sh("defaults read ${suite} i") != "-9007199254740993" { return "defaults read int" }
-    if sh("defaults read-type ${suite} b") != "Type is boolean" { return "defaults read-type bool" }
-    // Written by `defaults`, read here.
-    let _ = sh("defaults write ${suite} theirs -int 42")
-    if d.get_int("theirs") != .Some(42) { return "defaults write" }
-
-    d.remove("s")
-    if d.get_str("s").is_some() { return "remove" }
+    Defaults.set_str("i", "now text")
+    if Defaults.get_int("i").is_some() || Defaults.get_str("i") != .Some("now text") { return "change of kind" }
+    Defaults.remove("s")
+    if Defaults.get_str("s").is_some() { return "remove" }
     for n in 0..200 {
-        d.set_str("loop", "value ${n}")
-        if d.get_str("loop") != .Some("value ${n}") { return "loop" }
+        Defaults.set_str("loop", "value ${n}")
+        if Defaults.get_str("loop") != .Some("value ${n}") { return "loop" }
     }
+
+    Defaults.save<Vec<str>>("list", ["a", "b\"c"])
+    let .Some(list) = Defaults.load<Vec<str>>("list") else { return "load" }
+    if list.len() != 2 || list[1] != "b\"c" { return "load value" }
+    // A value of another shape is kept, not lost.
+    if Defaults.load<u64>("list").is_some() { return "load of another shape" }
+    if Defaults.get_str("list.unreadable") != Defaults.get_str("list") { return "unreadable not kept" }
     ""
 }
 
-test "defaults keep each kind of value, in a suite that is removed afterwards" {
-    provide { DefaultsSys, TestSys, StringSys, std.sys.SystemProcess, std.sys.Random.Live, std.sys.SystemFs, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
-        let suite = "dev.bloodswift.tests.${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
-        let .Some(d) = Defaults.suite(suite) else { assert false }
-        let failed = exercise_defaults(d, suite)
-        d.close()
-
-        objc.with_autorelease_pool() {
-            let shared = TestSys.standard(TestSys.defaults_cls())
-            defer objc.end_autoreleased(move shared)
-            let name = to_ns(suite)
-            defer objc.release(move name)
-            objc.with_id(name) { n => TestSys.remove_domain(shared, n) }
-        }
-        // Removing the domain leaves an empty plist, which the settings daemon writes a few
-        // seconds later. Deleting it any earlier only gets it written again.
-        let plist = "${sh("printenv HOME")}/Library/Preferences/${suite}.plist"
-        let waited: u64 = 0
-        while waited < 100 && sh("plutil -p '${plist}' | tr -d '[:space:]'") != "{}" {
-            let _ = sh("sleep 0.2")
-            waited += 1
-        }
-        try { std.sys.Fs.remove(plist)? } catch { _ => () }
-        assert failed == ""
-        match Defaults.suite("") {
-            .Some(refused) => { refused.close(); assert false }
-            .None => {}
+test "settings in memory keep each kind of value, and start empty each time" {
+    for _ in 0..2 {
+        provide { Defaults.Memory } {
+            assert exercise_defaults() == ""
         }
     }
+}
+
+test "real settings behave the same, in a suite that is removed afterwards" {
+    provide { std.sys.SystemProcess, std.sys.Random.Live, std.sys.SystemFs } {
+        let domain = "dev.bloodswift.tests.${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
+        let failed = ""
+        provide { ObjC, Live, Defaults.Suite(suite(domain)) } {
+            failed = exercise_defaults()
+        }
+        // Written here, read by `defaults`, and the other way round.
+        let seen = sh("defaults read ${domain} loop; defaults read-type ${domain} b")
+        let _ = sh("defaults write ${domain} theirs -int 42")
+        let theirs: Option<i64> = .None
+        provide { ObjC, Live, Defaults.Suite(suite(domain)) } { theirs = Defaults.get_int("theirs") }
+
+        provide { ObjC, StringSys, TestSys } { remove_suite(domain) }
+        assert failed == ""
+        assert seen == "value 199\nType is boolean"
+        assert theirs == .Some(42)
+    }
+}
+
+/// A name Apple refuses means the app's own settings, which also see the user's global ones. This only
+/// reads.
+test "a refused suite name falls back to the app's own settings" {
+    provide { std.sys.SystemProcess } {
+        for refused in ["", "NSGlobalDomain"] {
+            provide { ObjC, Live, Defaults.Suite(suite(refused)) } {
+                assert Defaults.get_str("AppleLocale") == .Some(sh("defaults read -g AppleLocale"))
+                assert Defaults.get_str("dev.bloodswift.tests.absent").is_none()
+            }
+        }
+        provide { ObjC, Live } {
+            assert Defaults.get_str("AppleLocale") == .Some(sh("defaults read -g AppleLocale"))
+        }
+    }
+}
+
+priv fn remove_suite(suite: str) needs { TestSys, StringSys, objc.AutoreleasePool, objc.ObjcArc, std.sys.Process, std.sys.Fs } {
+    objc.with_autorelease_pool() {
+        let shared = TestSys.standard(TestSys.defaults_cls())
+        defer objc.end_autoreleased(move shared)
+        let name = to_ns(suite)
+        defer objc.release(move name)
+        objc.with_id(name) { n => TestSys.remove_domain(shared, n) }
+    }
+    // Removing the domain leaves an empty plist, which the settings daemon writes a few seconds
+    // later. Deleting it any earlier only gets it written again.
+    let plist = "${sh("printenv HOME")}/Library/Preferences/${suite}.plist"
+    let waited: u64 = 0
+    while waited < 100 && sh("plutil -p '${plist}' | tr -d '[:space:]'") != "{}" {
+        let _ = sh("sleep 0.2")
+        waited += 1
+    }
+    try { std.sys.Fs.remove(plist)? } catch { _ => () }
 }
 
 test "a bundle reports what its Info.plist says" {
