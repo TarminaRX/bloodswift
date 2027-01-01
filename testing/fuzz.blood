@@ -1,0 +1,290 @@
+/// Random users: thousands of random steps, the author's rules checked after each, and any failure
+/// cut down to the few steps that cause it.
+namespace swiftui.testing
+
+/// Something that must stay true, whatever a user and the network do.
+pub struct Rule<S, M> { name: str, holds: fn(Ui<S, M>) -> bool }
+
+/// A rule for [[Ui.fuzz]] and [[Ui.prove]]. `holds` is asked after every step; it can read
+/// `ui.state`, `ui.before`, the screen and what is waiting.
+///
+/// ```blood
+/// swiftui.testing.rule("a stopped timer never ticks", { ui => ui.state.timer != 0 || ui.timers().is_empty() })
+/// ```
+pub fn rule<S, M>(name: str, holds: fn(Ui<S, M>) -> bool) -> Rule<S, M> {
+    Rule { name: name.clone(), holds: holds.clone() }
+}
+
+/// How hard [[Ui.fuzz]] tries.
+pub struct Users {
+    /// How many users, each starting afresh.
+    runs: u64 = 200
+    /// How many things each one does.
+    steps: u64 = 50
+    seed: u64 = 1
+    /// What gets typed into fields and sent on sockets.
+    words: Vec<str> = ["", "a", "Buy milk", "   ", "  two  words ", "é🥛 \"q\"", "0"]
+    /// What servers answer with.
+    bodies: Vec<str> = ["", "ok", "{}", "not json {"]
+    /// Prints each step as it is taken, to find the one that traps. See it with `--show-output`.
+    trace: bool = false
+}
+
+/// A broken rule, and the fewest steps found that break it.
+pub struct Failure {
+    rule: str
+    actions: Vec<Action>
+    /// The actions in plain words.
+    steps: Vec<str>
+    /// The screen afterwards, and what is still waiting.
+    scene: str
+    /// How it was found.
+    how: str
+}
+
+/// The failure as a test prints it.
+pub fn Failure.report(f: Failure) -> str {
+    let out = "rule broken: \"${f.rule}\""
+    if f.steps.is_empty() { out.push("\nbefore anything happens") } else {
+        out.push("\nafter ${f.steps.len()} steps (${f.how}):")
+    }
+    for i in 0..f.steps.len() { out.push("\n  ${i + 1}. ${f.steps[i]}") }
+    out.push("\n${f.scene}")
+    let calls: Vec<str> = []
+    for a in f.actions { calls.push(code(a)) }
+    out.push("\nTo see it again: ui.replay([${std.text.join(calls, ", ")}])")
+    out
+}
+
+/// The first rule that doesn't hold.
+fn Ui.broken<S, M>(ui: Ui<S, M>, rules: Vec<Rule<S, M>>) -> Option<str> {
+    for r in rules {
+        let holds = r.holds.clone()
+        if !holds(ui) { return .Some(r.name.clone()) }
+    }
+    .None
+}
+
+/// Takes `actions` from `start`, skipping those a user couldn't do, until `rule` breaks. Returns the
+/// steps that were taken, if it did.
+priv fn breaks<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    start: Ui<S, M>,
+    actions: Vec<Action>,
+    rules: Vec<Rule<S, M>>,
+    rule: str,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<Vec<Action>> {
+    let ui = start.clone()
+    let taken: Vec<Action> = []
+    if ui.broken(rules) == .Some(rule.clone()) { return .Some(taken) }
+    for a in actions {
+        if ui.attempt(a.clone(), update).is_some() { continue }
+        taken.push(a.clone())
+        if ui.broken(rules) == .Some(rule.clone()) { return .Some(taken) }
+    }
+    .None
+}
+
+priv fn swap(s: str, word: str, short: str, by: str) -> str {
+    if short.is_empty() { s.clone() } else { s.replace(word, by).replace(short, by) }
+}
+
+/// `a` with `word` typed, and named, as `by`. A label shows it trimmed.
+priv fn rename(a: Action, word: str, by: str) -> Action {
+    let short = word.trim().clone()
+    match a {
+        .Type(name, text) => .Type(swap(name, word, short, by), if text == word { by.clone() } else { text.clone() })
+        .Click(name) => .Click(swap(name, word, short, by))
+        .Toggle(name) => .Toggle(swap(name, word, short, by))
+        .Delete(name) => .Delete(swap(name, word, short, by))
+        .Select(name) => .Select(swap(name, word, short, by))
+        .Move(name, to) => .Move(swap(name, word, short, by), to)
+        _ => a.clone()
+    }
+}
+
+/// Smaller values to try in place of `a`, simplest first.
+priv fn simpler(a: Action) -> Vec<Action> {
+    let out: Vec<Action> = []
+    match a {
+        .Type(name, text) => {
+            for t in ["", "a"] { if t != text { out.push(.Type(name.clone(), t.clone())) } }
+        }
+        .Wait(ms) => {
+            for t in [1u64, 100, 1000] { if t < ms { out.push(.Wait(t)) } }
+        }
+        .Drag(name, to) => {
+            if to != 0.0 { out.push(.Drag(name.clone(), 0.0)) }
+        }
+        .Hear(url, skip, .Reply(status, body, _)) => {
+            if !body.is_empty() { out.push(.Hear(url.clone(), skip, .Reply(status, "", []))) }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Removes every run of steps that the failure doesn't need, longest first, then simplifies what is
+/// left, until nothing more can go.
+priv fn shrink<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    start: Ui<S, M>,
+    move actions: Vec<Action>,
+    rules: Vec<Rule<S, M>>,
+    rule: str,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Vec<Action> {
+    let chunk = std.num.max(actions.len() / 2, 1)
+    loop {
+        let changed = false
+        let at: u64 = 0
+        while at < actions.len() {
+            let fewer: Vec<Action> = []
+            for i in 0..actions.len() {
+                if i < at || i >= at + chunk { fewer.push(actions[i].clone()) }
+            }
+            match breaks<S, M>(start, fewer, rules, rule, update) {
+                .Some(taken) => {
+                    actions = taken
+                    changed = true
+                }
+                .None => at += chunk
+            }
+        }
+        if chunk > 1 {
+            chunk /= 2
+            continue
+        }
+        // A typed word often names a later control ("Delete milk"), so it changes everywhere at once.
+        for i in 0..actions.len() {
+            if i >= actions.len() { break }
+            let .Type(_, typed) = actions[i].clone() else { continue }
+            if typed.is_empty() || typed == "a" { continue }
+            let renamed: Vec<Action> = []
+            for a in actions { renamed.push(rename(a.clone(), typed, "a")) }
+            if breaks<S, M>(start, renamed, rules, rule, update) is .Some(taken) {
+                actions = taken
+                changed = true
+            }
+        }
+        // Single steps: try a simpler form of each.
+        let i: u64 = 0
+        while i < actions.len() {
+            for other in simpler(actions[i].clone()) {
+                let trial = actions.clone()
+                trial[i] = other.clone()
+                if breaks<S, M>(start, trial, rules, rule, update) is .Some(taken) {
+                    actions = taken
+                    changed = true
+                    break
+                }
+            }
+            i += 1
+        }
+        if !changed { return actions }
+    }
+}
+
+/// The steps of a failure, told as they happen again.
+priv fn tell<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    start: Ui<S, M>,
+    actions: Vec<Action>,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> (Vec<str>, str) {
+    let ui = start.clone()
+    let steps: Vec<str> = []
+    for a in actions {
+        steps.push(ui.tell(a))
+        let _ = ui.attempt(a.clone(), update)
+    }
+    (steps, ui.scene())
+}
+
+/// One thing a random user, server or clock does next, or none if nothing can.
+priv fn Ui.next<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    ui: Ui<S, M>,
+    options: Users,
+    mut dice: Dice,
+) -> Option<Action> {
+    let mine = ui.page().moves(options.words, mut dice, true)
+    let theirs = ui.replies(options.words, options.bodies, mut dice, true)
+    let soonest: Option<u64> = .None
+    for left in ui.timers() { if soonest.is_none() || left < (soonest ?? 0) { soonest = .Some(left) } }
+    // Mostly the user, then the network, then time.
+    let roll = dice.below(10)
+    if let_time_pass(roll, soonest.is_some(), mine.is_empty() && theirs.is_empty()) {
+        let next = soonest ?? 0
+        // Up to the next timer, short of it, or well past it.
+        return .Some(.Wait(match dice.below(6) {
+            0 => dice.below(next + 1)
+            1 => next + dice.below(3000)
+            _ => next
+        }))
+    }
+    let from_them = !theirs.is_empty() && (mine.is_empty() || roll >= 6)
+    let pool = if from_them { theirs } else { mine }
+    if pool.is_empty() { return .None }
+    .Some(pool[dice.below(pool.len())].clone())
+}
+
+priv fn let_time_pass(roll: u64, timer: bool, nothing_else: bool) -> bool { timer && (roll >= 8 || nothing_else) }
+
+/// [[Ui.fuzz]] without failing the test: the first broken rule, if any.
+pub fn Ui.try_fuzz<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    ui: Ui<S, M>,
+    rules: Vec<Rule<S, M>>,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+    options: Users = Users {},
+) -> Option<Failure> {
+    let start = ui.clone()
+    // Jobs wait, so that they can finish in any order.
+    start.held = true
+    for run in 0..options.runs {
+        let dice = Dice { seed: std.rand.splitmix_word(options.seed, run), rolls: 0 }
+        let user = start.clone()
+        let taken: Vec<Action> = []
+        let broken = user.broken(rules)
+        for _ in 0..options.steps {
+            if broken.is_some() { break }
+            let .Some(a) = user.next(options, mut dice) else { break }
+            if options.trace { dbg(user.tell(a)) }
+            if user.attempt(a.clone(), update).is_some() { continue }
+            taken.push(a)
+            // A screen that can't be drawn fails here too, rules or none.
+            let _ = user.screen()
+            broken = user.broken(rules)
+        }
+        let .Some(name) = broken else { continue }
+        let found_after = taken.len()
+        let actions = shrink<S, M>(start, move taken, rules, name, update)
+        let (steps, scene) = tell<S, M>(start, actions, update)
+        let how = "a random user took $found_after; seed ${options.seed}"
+        return .Some(Failure { rule: name, actions, steps, scene, how })
+    }
+    .None
+}
+
+/// Lets random users loose on the app from where it is now, and fails the test with the shortest way
+/// found to break a rule. Launch it, fake its jobs or fill it in first; each user starts from there.
+/// For a [[hosted]] app, see [[Ui.fuzz_with]].
+pub fn Ui.fuzz<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    ui: Ui<S, M>,
+    rules: Vec<Rule<S, M>>,
+    options: Users = Users {},
+) needs { std.test.Asserts } {
+    let .Some(update) = ui.update.clone() else {
+        std.test.fail_msg("this app was opened with `hosted`: use ui.fuzz_with(rules, update)")
+        return
+    }
+    ui.fuzz_with(rules, { mut s, move m, mut c => update(mut s, move m, mut c) }, options)
+}
+
+/// [[Ui.fuzz]] for a [[hosted]] app. A stand-in that remembers things keeps them from one user to the
+/// next, so rules and shrinking are only sound if `update` doesn't read them back.
+pub fn Ui.fuzz_with<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    ui: Ui<S, M>,
+    rules: Vec<Rule<S, M>>,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+    options: Users = Users {},
+) needs { std.test.Asserts } {
+    if ui.try_fuzz(rules, update, options) is .Some(f) { std.test.fail_msg(f.report()) }
+}

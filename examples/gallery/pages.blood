@@ -70,10 +70,11 @@ fn styles(s: State) -> swiftui.View<Msg> {
         .Divider,
         heading("Colours"),
         note(if s.dark { "Drawn in Dark Mode" } else { "Drawn in Light Mode" }),
+        // Two rows, so that they fit a phone.
+        .Row([swatch("Primary", .Primary), swatch("Secondary", .Secondary), swatch("Accent", .Accent), swatch("Red", .Red)]),
         .Row([
-            swatch("Primary", .Primary), swatch("Secondary", .Secondary), swatch("Accent", .Accent),
-            swatch("Red", .Red), swatch("Orange", .Orange), swatch("Green", .Green),
-            swatch("Surface", .Surface), swatch("RGB", .Rgb(146, 96, 214)),
+            swatch("Orange", .Orange), swatch("Green", .Green), swatch("Surface", .Surface),
+            swatch("RGB", .Rgb(146, 96, 214)),
         ]),
         .Divider,
         heading("Cards"),
@@ -159,10 +160,10 @@ fn lists(s: State) -> swiftui.View<Msg> {
     }
     let chosen = if s.selected is .Some(k) { "Chosen: $k" } else { "None chosen" }
     .Styled(.Column([
+        heading("Drag to reorder, swipe or press Delete"),
         .Row([
-            heading("Drag to reorder, swipe or press Delete"),
-            .Spacer,
             note(move chosen),
+            .Spacer,
             .IconButton("arrow.up.arrow.down", "Reverse", .Reverse),
             .IconButton("plus", "Add", .Add),
             .IconButton("xmark.circle", "Clear", .Clear),

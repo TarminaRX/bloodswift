@@ -185,7 +185,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             }
         }
         .Reverse => s.entries.reverse()
-        .Clear => s.entries = []
+        .Clear => {
+            s.entries = []
+            s.selected = .None
+        }
         .Query(text) => s.query = text
         .Select(key) => s.selected = key
         .Reload => {

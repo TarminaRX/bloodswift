@@ -1,0 +1,182 @@
+namespace swiftui.testing
+
+test "a user types, toggles, picks, drags and steps" {
+    let ui = fresh()
+    ui.type("Name", "  Ada Lovelace")
+    // Typed a key at a time: the app dropped each leading space as it came.
+    assert ui.field("Name") == "Ada Lovelace"
+    ui.type("Password", "hunter2")
+    assert ui.field("Password") == "hunter2" && !ui.sees("hunter2")
+    assert !ui.enabled("Notes")
+    ui.toggle("Sound")
+    assert ui.checked("Sound") && ui.enabled("Notes")
+    ui.type("Notes", "one\ntwo")
+    assert ui.sees("two")
+    ui.drag("Size", 22.0)
+    assert ui.number("Size") == 20.0
+    ui.increase("Scoops")
+    ui.increase("Scoops")
+    assert ui.number("Scoops") == 2.0
+    ui.decrease("Scoops")
+    ui.pick("Flavour", "Chocolate")
+    assert ui.selected("Flavour") == "Chocolate" && ui.state.count == 1.0
+    ui.type("Name", "")
+    assert ui.field("Name") == ""
+}
+
+test "sidebars, scopes and text" {
+    let ui = fresh()
+    assert ui.sees("0 seconds") && ui.sees("Timer > 0 seconds") && !ui.sees("Server > 0 seconds")
+    assert ui.mentions("second") && !ui.sees("second") && ui.has("Timer > Start") && !ui.has("Server > Start")
+    ui.click("Other")
+    assert ui.sees("Nothing here") && !ui.has("Start")
+    ui.back()
+    assert ui.state.tab.is_none()
+    ui.click("Main")
+    ui.click("Timer > Start")
+    assert ui.timers().len() == 1
+}
+
+test "the screen reads like the window" {
+    let ui = fresh()
+    ui.type("Name", "Ada")
+    ui.type("Password", "pw")
+    ui.click("Connect")
+    assert ui.screen() == r#"sidebar: *Main* | Other
+-- Text
+  Name: [Ada]
+  Password: [••]
+  Notes: [[]] (disabled)
+-- Choices
+  [ ] Sound
+  Size  Size <10 of 10..30>
+  Scoops [-|+] 0
+  Flavour: *Vanilla* | Chocolate
+-- Timer
+  0 seconds  (Start)  (Stop)
+-- Server
+  (Get)  (Get two)
+-- Stream
+  (Listen)
+-- Socket
+  (Connect)
+  (Send)
+-- Job
+  (Work)"#
+}
+
+test "timers run on a clock the test moves" {
+    let ui = fresh()
+    ui.click("Start")
+    ui.advance(999)
+    assert ui.state.ticks == 0 && ui.timers() == [1u64]
+    ui.advance(1)
+    assert ui.state.ticks == 1 && ui.timers() == [1000u64]
+    ui.advance(5500)
+    assert ui.state.ticks == 6 && ui.timers() == [500u64] && ui.now() == 6500
+    ui.click("Stop")
+    ui.advance(100000)
+    assert ui.state.ticks == 6 && ui.timers().is_empty()
+    // Replacing a timer leaves one.
+    ui.click("Start")
+    ui.click("Start")
+    assert ui.timers().len() == 1
+}
+
+test "requests are answered in any order, and show what was asked" {
+    let ui = fresh()
+    ui.type("Name", "Ada")
+    ui.click("Get")
+    ui.click("Get two")
+    let asked = ui.requests()
+    assert asked.len() == 2 && asked[0].method == "POST" && asked[0].body == "Ada" && asked[1].url == "https://a.test/two"
+    ui.progress("one", 7)
+    assert ui.sees("7 bytes")
+    ui.reply("two", "second", 404, [swiftui.Header { name: "X-Note", value: "hi" }])
+    assert ui.sees("404 second hi") && ui.waiting() == ["https://a.test/one"]
+    ui.fail("", "offline")
+    assert ui.sees("failed: offline") && ui.waiting().is_empty()
+}
+
+test "a stream arrives in parts" {
+    let ui = fresh()
+    ui.click("Listen")
+    ui.part("events", "one")
+    ui.reply("events", "two")
+    assert ui.state.parts == ["one", "two", "end 200 "] && ui.waiting().is_empty()
+    ui.click("Listen")
+    ui.reply("events", "no", 500)
+    assert ui.state.parts[3] == "end 500 no"
+}
+
+test "a socket opens, talks, drops, returns and closes" {
+    let ui = fresh()
+    ui.type("Name", "early")
+    ui.click("Connect")
+    ui.click("Send")
+    ui.opened("chat")
+    ui.text("chat", "hello")
+    ui.lost("chat", "gone")
+    ui.click("Send")
+    ui.opened("chat")
+    ui.closed("chat")
+    assert ui.state.talk == ["open", "< hello", "lost gone", "open", "closed 1000"]
+    // What was sent while it was lost never left.
+    assert ui.sent("chat") == ["early"] && ui.waiting().is_empty()
+}
+
+test "jobs finish at once, unless held or faked" {
+    let ui = fresh()
+    ui.click("Work")
+    assert ui.sees("got 42")
+    ui.hold_jobs()
+    ui.click("Work")
+    assert ui.sees("working")
+    ui.finish_job()
+    assert ui.sees("got 42")
+    ui.fake_jobs({ move _m => .Worked(7) })
+    ui.click("Work")
+    ui.finish_job()
+    assert ui.sees("got 7")
+}
+
+test "a copy of the app goes its own way" {
+    let ui = fresh()
+    ui.hold_jobs()
+    ui.click("Work")
+    ui.click("Start")
+    let other = ui.clone()
+    ui.finish_job()
+    ui.click("Stop")
+    other.advance(1000)
+    other.finish_job()
+    assert ui.state.ticks == 0 && other.state.ticks == 1 && ui.sees("got 42") && other.sees("got 42")
+}
+
+/// Why a user couldn't do `action`, with what the failure message shows after it.
+priv fn refused(mut ui: Ui<Form, Do>, action: Action) -> str {
+    match ui.attempt(action, { mut s, move m, mut c => change(mut s, move m, mut c) }) {
+        .Some(why) => why
+        .None => ""
+    }
+}
+
+test "what a user couldn't do is refused, and says what is there" {
+    let ui = fresh()
+    assert refused(mut ui, .Click("Nope")) == "there is no thing to click called \"Nope\". The things to click on screen: \"Main\", \"Other\", \"Sound\", \"Start\", \"Stop\", \"Get\", \"Get two\", \"Listen\", \"Connect\", \"Send\", \"Work\""
+    assert refused(mut ui, .Click("Send")) == "the button \"Send\" is disabled"
+    assert refused(mut ui, .Type("Notes", "x")) == "the field \"Notes\" is disabled"
+    assert refused(mut ui, .Toggle("Start")) == "there is no toggle called \"Start\". There is a button called \"Start\""
+    assert refused(mut ui, .Pick("Flavour", "Mint")) == "\"Flavour\" has no choice \"Mint\"; it has Vanilla, Chocolate"
+    assert refused(mut ui, .Drag("Size", 31.0)) == "the slider \"Size\" goes from 10 to 30, not to 31"
+    assert refused(mut ui, .Decrease("Scoops")) == "the stepper \"Scoops\" is already at its smallest"
+    assert refused(mut ui, .Fire(0)) == "there is no such timer waiting"
+    assert refused(mut ui, .Hear("", 0, .Opened)) == "the app is not waiting for any server"
+    ui.click("Connect")
+    assert refused(mut ui, .Hear("chat", 0, .Text("x"))) == "the socket to wss://a.test/chat isn't open"
+    assert refused(mut ui, .Hear("chat", 0, .Reply(200, "", []))) == "wss://a.test/chat is a socket: answer it with opened, text, lost, closed or fail"
+    ui.click("Get")
+    assert refused(mut ui, .Hear("one", 0, .Part("x"))) == "the request to https://a.test/one didn't ask to stream"
+    ui.click("Get two")
+    assert refused(mut ui, .Hear("a.test/", 0, .Failed("x"))) == "\"a.test/\" could be several of the URLs the app is waiting for"
+}

@@ -3,5 +3,6 @@ Package {
     name: "{{pkg}}"
     entry: "{{pkg}}.main"
     deps: [Dep { name: "swiftui", allow_ffi: true }]
+    test_deps: [Dep { name: "swiftui.testing", allow_ffi: true }]
     ffi: Ffi {}
 }

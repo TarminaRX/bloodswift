@@ -1,0 +1,550 @@
+/// What is on screen, as a user meets it: controls by the names they go by, and text. The only file
+/// that knows node kinds and styles; one it has never heard of is drawn as `?kind` and left alone.
+namespace swiftui.testing
+
+/// Everything after `Image` is a further thing to do with something on screen.
+@derive(Copy, Eq)
+pub enum Role {
+    Press, Toggle, Field, Slider, Stepper, Picker, Tab, Progress, Image
+    Submit, Focus, DoubleClick, Hold, Drag, Hover, Delete, Select, Move
+}
+
+pub struct Control {
+    role: Role
+    /// The node that takes its events.
+    id: u64
+    /// What it shows and what VoiceOver calls it. None for a control with no label.
+    names: Vec<str>
+    /// The sections, rows and list items around it.
+    scopes: Vec<str>
+    /// What a field holds, or a secure field's bytes.
+    text: str
+    on: bool
+    value: f64
+    /// A slider's or stepper's min, max and step.
+    args: Vec<f64>
+    options: Vec<str>
+    /// A tab's place in its bar, or how many rows there are to move among.
+    tab: u64
+    disabled: bool
+    /// The alert or confirmation it is a button of, as its kind and title.
+    dialog: str = ""
+    /// In the Mac's menu bar, which a name on screen goes before.
+    bar: bool = false
+}
+
+/// A piece of text the user can read or hear.
+pub struct Words { text: str, scopes: Vec<str> }
+
+pub struct Page {
+    controls: Vec<Control>
+    words: Vec<Words>
+    lines: Vec<str>
+    /// The event that going back sends, and its value.
+    back: Option<u64> = .None
+    back_value: f64 = 0.0
+    /// The sheet, popover or dialog on top. What is behind it can't be used.
+    modal: Option<u64> = .None
+    /// A list that can be pulled down, and a view that asked about Dark Mode.
+    refresh: Option<u64> = .None
+    dark: Option<u64> = .None
+}
+
+fn read(n: swiftui.Node) -> Page {
+    let out = Page { controls: [], words: [], lines: [] }
+    out.modal = topmost(n)
+    out.lines = walk(n, out.modal.is_some(), false, mut out)
+    out
+}
+
+/// The sheet, popover or dialog drawn over the rest: the last one in the tree, so the innermost.
+priv fn topmost(n: swiftui.Node) -> Option<u64> {
+    let found: Option<u64> = .None
+    for c in n.children {
+        if topmost(c) is .Some(id) { found = .Some(id) }
+    }
+    for e in n.extras {
+        if presented(e) { found = .Some(e.id) }
+        if topmost(e) is .Some(id) { found = .Some(id) }
+    }
+    found
+}
+
+priv fn presented(e: swiftui.Node) -> bool {
+    if e.kind == "sheet" || e.kind == "popover" { return !e.children.is_empty() }
+    (e.kind == "alert" || e.kind == "confirm") && e.on == .Some(true)
+}
+
+fn role_name(r: Role) -> str {
+    match r {
+        .Press => "button"
+        .Toggle => "toggle"
+        .Field => "field"
+        .Slider => "slider"
+        .Stepper => "stepper"
+        .Picker => "picker"
+        .Tab => "tab"
+        .Progress => "progress bar"
+        .Image => "image"
+        .Submit => "field that does something on Return"
+        .Focus => "field that can take the keyboard"
+        .DoubleClick => "thing to double-click"
+        .Hold => "thing to hold"
+        .Drag => "thing to drag"
+        .Hover => "thing to hover over"
+        .Delete => "row to delete"
+        .Select => "row to select"
+        .Move => "row to move"
+    }
+}
+
+priv fn mod_of(n: swiftui.Node, name: str) -> Option<swiftui.Mod> {
+    let found: Option<swiftui.Mod> = .None
+    for m in n.mods {
+        if m.name == name { found = .Some(swiftui.Mod { name: m.name.clone(), text: m.text.clone(), args: m.args.clone() }) }
+    }
+    found
+}
+
+fn number(x: f64) -> str {
+    // Whole numbers without a point, others to two places.
+    let minus = if x < 0.0 { "-" } else { "" }
+    let a = if x < 0.0 { 0.0 - x } else { x }
+    if !(a < 1.0e15) { return "$x" }
+    let cents = (a * 100.0 + 0.5).to_u64()
+    let (whole, part) = (cents / 100, cents % 100)
+    if part == 0 { "$minus$whole" } else if part % 10 == 0 { "$minus$whole.${part / 10}" } else { "$minus$whole.${part / 10}${part % 10}" }
+}
+
+priv fn say(mut out: Page, text: str) {
+    if text.is_empty() { return }
+    for line in std.text.split(text, "\n") { out.words.push(Words { text: line.clone(), scopes: [] }) }
+}
+
+priv fn add(mut out: Page, n: swiftui.Node, role: Role, shown: str, disabled: bool) {
+    let names: Vec<str> = []
+    if !shown.is_empty() { names.push(shown.clone()) }
+    if mod_of(n, "label") is .Some(m) {
+        if !m.text.is_empty() && m.text != shown { names.push(m.text.clone()) }
+    }
+    out.controls.push(Control {
+        role, id: n.id, names, scopes: [], text: n.text.clone(), on: n.on == .Some(true), value: n.value ?? 0.0,
+        args: n.args.clone(), options: n.options.clone(), tab: 0, disabled,
+    })
+}
+
+priv fn push_all(mut to: Vec<str>, from: Vec<str>) {
+    for s in from { to.push(s.clone()) }
+}
+
+priv fn indent(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines { out.push("  $l") }
+    out
+}
+
+/// Everything a container holds can be named by what else it holds: `"Buy milk > Delete"`.
+priv fn enclose(mut out: Page, controls: u64, words: u64, title: str) {
+    // Best last: a title says more than some text beside the control, and text more than a neighbour.
+    let names: Vec<str> = []
+    for i in controls..out.controls.len() {
+        for n in out.controls[i].names { names.push(n.clone()) }
+    }
+    for i in words..out.words.len() { names.push(out.words[i].text.clone()) }
+    if !title.is_empty() { names.push(title.clone()) }
+    for i in controls..out.controls.len() { push_all(mut out.controls[i].scopes, names) }
+    for i in words..out.words.len() { push_all(mut out.words[i].scopes, names) }
+}
+
+/// The lines drawing `n`, noting its controls and text in `out`.
+priv fn walk(n: swiftui.Node, off: bool, grouped: bool, mut out: Page) -> Vec<str> {
+    // SwiftUI disables everything inside a disabled view, whatever the children say.
+    let disabled = off || (mod_of(n, "disabled") is .Some(m) && m.args.len() > 0 && m.args[0] != 0.0)
+    let label = match mod_of(n, "label") {
+        .Some(m) => m.text.clone()
+        .None => ""
+    }
+    let note = if disabled { " (disabled)" } else { "" }
+    let (controls, words) = (out.controls.len(), out.words.len())
+    let lines: Vec<str> = []
+    let kind = n.kind.clone()
+    match kind {
+        "text" => {
+            say(mut out, n.text)
+            if !label.is_empty() { say(mut out, label) }
+            if !n.text.is_empty() {
+                for l in std.text.split(n.text, "\n") { lines.push(l.clone()) }
+            }
+        }
+        "symbol" => {
+            say(mut out, label)
+            lines.push(if label.is_empty() { ":${n.icon}:" } else { ":${n.icon} \"$label\":" })
+        }
+        "image" => {
+            add(mut out, n, .Image, "", disabled)
+            say(mut out, label)
+            lines.push(if label.is_empty() { "<image ${n.text}>" } else { "<image ${n.text} \"$label\">" })
+        }
+        "button" | "iconButton" => {
+            add(mut out, n, .Press, n.text, disabled)
+            say(mut out, n.text)
+            if !label.is_empty() && label != n.text { say(mut out, label) }
+            let shown = if n.text.is_empty() { label.clone() } else { n.text.clone() }
+            lines.push("($shown)$note")
+        }
+        "toggle" => {
+            add(mut out, n, .Toggle, n.text, disabled)
+            say(mut out, n.text)
+            let shown = if n.text.is_empty() { label.clone() } else { n.text.clone() }
+            lines.push("[${if n.on == .Some(true) { "x" } else { " " }}] $shown$note")
+        }
+        "field" | "secure" => {
+            add(mut out, n, .Field, n.prompt, disabled)
+            let secret = kind == "secure"
+            let shown = if !secret { n.text.clone() } else {
+                let dots = ""
+                for _ in std.text.chars(n.text) { dots.push("•") }
+                dots
+            }
+            // The prompt is the field's label on the Mac, and its placeholder on the iPhone.
+            say(mut out, n.prompt)
+            if !secret { say(mut out, n.text) }
+            let name = if n.prompt.is_empty() { label.clone() } else { n.prompt.clone() }
+            lines.push("$name: [${shown.replace("\n", "⏎")}]$note")
+        }
+        "editor" => {
+            add(mut out, n, .Field, "", disabled)
+            say(mut out, n.text)
+            lines.push("$label: [[${n.text.replace("\n", "⏎")}]]$note")
+        }
+        "slider" => {
+            add(mut out, n, .Slider, "", disabled)
+            let range = if n.args.len() == 3 { "${number(n.args[0])}..${number(n.args[1])}" } else { "" }
+            lines.push("$label <${number(n.value ?? 0.0)} of $range>$note")
+        }
+        "stepper" => {
+            add(mut out, n, .Stepper, n.text, disabled)
+            say(mut out, n.text)
+            lines.push("${n.text} [-|+] ${number(n.value ?? 0.0)}$note")
+        }
+        "picker" => {
+            add(mut out, n, .Picker, n.text, disabled)
+            say(mut out, n.text)
+            let shown: Vec<str> = []
+            for i in 0..n.options.len() {
+                say(mut out, n.options[i])
+                shown.push(if n.value == .Some(i.to_f64()) { "*${n.options[i]}*" } else { n.options[i].clone() })
+            }
+            lines.push("${n.text}: ${std.text.join(shown, " | ")}$note")
+        }
+        "progress" => {
+            add(mut out, n, .Progress, "", disabled)
+            let name = if label.is_empty() { "progress" } else { label.clone() }
+            lines.push(match n.value {
+                .Some(v) => "$name ${(v * 100.0 + 0.5).to_u64()}%"
+                .None => "$name, spinning"
+            })
+        }
+        "spacer" => ()
+        "divider" => lines.push("---")
+        "row" => {
+            let tall = false
+            let parts: Vec<str> = []
+            for c in n.children {
+                let got = walk(c, disabled, false, mut out)
+                if got.len() > 1 { tall = true }
+                push_all(mut parts, got)
+            }
+            if !tall && !parts.is_empty() { lines.push(std.text.join(parts, "  ")) } else { push_all(mut lines, parts) }
+        }
+        "column" | "scroll" | "form" => {
+            for c in n.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+        }
+        "list" => {
+            for i in 0..n.children.len() {
+                let (a, b) = (out.controls.len(), out.words.len())
+                push_all(mut lines, walk(n.children[i], disabled, true, mut out))
+                row_actions(n, i, b, disabled, mut out)
+                enclose(mut out, a, b, "")
+            }
+        }
+        "section" => {
+            say(mut out, n.text)
+            for c in n.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+            let titled: Vec<str> = [if n.text.is_empty() { "--" } else { "-- ${n.text}" }]
+            push_all(mut titled, indent(lines))
+            lines = titled
+            enclose(mut out, controls, words, n.text)
+        }
+        "empty" => {
+            say(mut out, n.text)
+            say(mut out, n.prompt)
+            lines.push(if n.prompt.is_empty() { "<${n.text}>" } else { "<${n.text}: ${n.prompt}>" })
+        }
+        // A user opens it and chooses, so its items are to hand, named after it too.
+        "menu" => {
+            let title = if n.text.is_empty() { label.clone() } else { n.text.clone() }
+            say(mut out, title)
+            let items: Vec<str> = []
+            for c in n.children { push_all(mut items, walk(c, disabled, false, mut out)) }
+            lines.push("$title v$note")
+            push_all(mut lines, indent(items))
+            enclose(mut out, controls, words, title)
+        }
+        // Only the page on top is in sight.
+        "stack" => {
+            let pages = n.children.len()
+            if pages > 1 {
+                if !disabled {
+                    out.back = .Some(n.id)
+                    out.back_value = (pages - 2).to_f64()
+                }
+                lines.push("< back")
+            }
+            if pages > 0 { push_all(mut lines, walk(n.children[pages - 1], disabled, false, mut out)) }
+        }
+        "tabs" => {
+            let tabs: Vec<str> = []
+            for i in 0..n.options.len() {
+                add(mut out, n, .Tab, n.options[i], disabled)
+                out.controls[out.controls.len() - 1].tab = i
+                out.controls[out.controls.len() - 1].on = n.value == .Some(i.to_f64())
+                say(mut out, n.options[i])
+                tabs.push(if n.value == .Some(i.to_f64()) { "*${n.options[i]}*" } else { n.options[i].clone() })
+            }
+            for c in n.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+            lines.push("tabs: ${std.text.join(tabs, " | ")}")
+        }
+        "split" => {
+            if n.value.is_some() && !disabled {
+                out.back = .Some(n.id)
+                out.back_value = 0.0 - 1.0
+            }
+            let tabs: Vec<str> = []
+            for i in 0..n.options.len() {
+                add(mut out, n, .Tab, n.options[i], disabled)
+                out.controls[out.controls.len() - 1].tab = i
+                out.controls[out.controls.len() - 1].on = n.value == .Some(i.to_f64())
+                say(mut out, n.options[i])
+                tabs.push(if n.value == .Some(i.to_f64()) { "*${n.options[i]}*" } else { n.options[i].clone() })
+            }
+            lines.push("sidebar: ${std.text.join(tabs, " | ")}")
+            for c in n.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+        }
+        _ => {
+            say(mut out, n.text)
+            lines.push(if n.text.is_empty() { "?$kind" } else { "?$kind ${n.text}" })
+            for c in n.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+        }
+    }
+    if !n.extras.is_empty() { extras(n, disabled, grouped, controls, words, mut out, mut lines) }
+    // A row names what it holds, unless it is a list's child, which `list` has named already.
+    if kind == "row" && !grouped { enclose(mut out, controls, words, "") }
+    if !label.is_empty() && (kind == "row" || kind == "column" || kind == "form" || kind == "section" || kind == "list" || kind == "scroll") {
+        enclose(mut out, controls, words, label)
+    }
+    lines
+}
+
+/// A control for something to do with a view other than what it is: on node `id`, going by `names`.
+priv fn action(mut out: Page, role: Role, id: u64, names: Vec<str>, disabled: bool, text: str = "", on: bool = false, value: f64 = 0.0, tab: u64 = 0) {
+    out.controls.push(Control {
+        role, id, names: names.clone(), scopes: [], text: text.clone(), on, value, args: [], options: [], tab, disabled,
+    })
+}
+
+/// What a list's extras let a user do with its row `i`, which goes by the texts from `words` on.
+priv fn row_actions(list: swiftui.Node, i: u64, words: u64, disabled: bool, mut out: Page) {
+    let names: Vec<str> = []
+    for w in words..out.words.len() { names.push(out.words[w].text.clone()) }
+    let key = "${list.children[i].key ?? 0}"
+    for e in list.extras {
+        match e.kind.clone() {
+            "onDelete" => action(mut out, .Delete, e.id, names, disabled, key)
+            "selection" => action(mut out, .Select, e.id, names, disabled, key, e.text == key)
+            "onMove" => action(mut out, .Move, e.id, names, disabled, "", false, i.to_f64(), list.children.len())
+            _ => ()
+        }
+    }
+}
+
+/// What `.With` added to `n`, whose own controls and text start at `controls` and `words`.
+priv fn extras(n: swiftui.Node, disabled: bool, grouped: bool, controls: u64, words: u64, mut out: Page, mut lines: Vec<str>) {
+    // What a tap or drag goes by: its label, or else the first thing it says.
+    let names: Vec<str> = []
+    if mod_of(n, "label") is .Some(m) {
+        if !m.text.is_empty() { names.push(m.text.clone()) }
+    }
+    if words < out.words.len() { names.push(out.words[words].text.clone()) }
+    let own = out.controls.len()
+    let menus = false
+    for e in n.extras {
+        // Only what is on top, if anything is, can be used.
+        let behind = if out.modal == .Some(e.id) { false } else { disabled }
+        match e.kind.clone() {
+            "sheet" | "popover" => {
+                if e.children.is_empty() { continue }
+                let inside = walk(e.children[0], behind, false, mut out)
+                lines.push("== ${e.kind}")
+                push_all(mut lines, indent(inside))
+            }
+            "alert" | "confirm" => {
+                if e.on != .Some(true) { continue }
+                dialog(e, behind, mut out, mut lines)
+            }
+            "title" => {
+                say(mut out, e.text)
+                lines.insert(0, "# ${e.text}") catch { std.NotFound { .. } => () }
+            }
+            "toolbar" => {
+                let items: Vec<str> = []
+                for c in e.children { push_all(mut items, walk(c, disabled, false, mut out)) }
+                lines.push("toolbar: ${std.text.join(items, "  ")}")
+            }
+            "contextMenu" | "swipe" => {
+                let items: Vec<str> = []
+                for c in e.children { push_all(mut items, walk(c, disabled, false, mut out)) }
+                lines.push("${if e.kind == "swipe" { "swipe" } else { "menu" }}: ${std.text.join(items, "  ")}")
+                menus = true
+            }
+            // The renderer reads the menu bar from the root view alone.
+            "commands" => {
+                if n.id != 0 { continue }
+                let (a, b) = (out.controls.len(), out.words.len())
+                let items: Vec<str> = []
+                for c in e.children { push_all(mut items, walk(c, disabled, false, mut out)) }
+                lines.push("menu bar, ${e.text}: ${std.text.join(items, "  ")}")
+                for i in a..out.controls.len() { out.controls[i].bar = true }
+                enclose(mut out, a, b, e.text)
+            }
+            "search" => {
+                out.controls.push(Control {
+                    role: .Field, id: e.id, names: ["Search"], scopes: [], text: e.text.clone(), on: false, value: 0.0,
+                    args: [], options: [], tab: 0, disabled,
+                })
+                say(mut out, e.text)
+                lines.insert(0, "Search: [${e.text}]") catch { std.NotFound { .. } => () }
+            }
+            "whenEmpty" => {
+                if !n.children.is_empty() { continue }
+                for c in e.children { push_all(mut lines, walk(c, disabled, false, mut out)) }
+            }
+            "onRefresh" => {
+                if !disabled && e.on != .Some(true) { out.refresh = .Some(e.id) }
+            }
+            "onDarkMode" => out.dark = .Some(e.id)
+            "onTap" => action(mut out, .Press, e.id, names, disabled)
+            "onDoubleTap" => action(mut out, .DoubleClick, e.id, names, disabled)
+            "onLongPress" => action(mut out, .Hold, e.id, names, disabled)
+            "onDrag" => action(mut out, .Drag, e.id, names, disabled)
+            "onHover" => action(mut out, .Hover, e.id, names, disabled)
+            "onSubmit" => on_fields(mut out, .Submit, e, controls, own)
+            "focused" => on_fields(mut out, .Focus, e, controls, own)
+            // Read by the list.
+            "onDelete" | "onMove" | "selection" => ()
+            kind => lines.push("?$kind")
+        }
+    }
+    if menus && !grouped { enclose(mut out, controls, words, "") }
+}
+
+/// Adds `role` for each field among a view's own controls. An inner view's has already been added.
+priv fn on_fields(mut out: Page, role: Role, e: swiftui.Node, from: u64, to: u64) {
+    for i in from..to {
+        if out.controls[i].role != .Field { continue }
+        let field = out.controls[i].id.to_f64()
+        let taken = false
+        for c in out.controls { if c.role == role && c.value == field { taken = true } }
+        if taken { continue }
+        let names = out.controls[i].names.clone()
+        let disabled = out.controls[i].disabled
+        action(mut out, role, e.id, names, disabled, "", e.on == .Some(true), field)
+    }
+}
+
+/// An alert or confirmation, with the button the system adds if the app gave no way out.
+priv fn dialog(e: swiftui.Node, disabled: bool, mut out: Page, mut lines: Vec<str>) {
+    let (controls, words) = (out.controls.len(), out.words.len())
+    say(mut out, e.text)
+    say(mut out, e.prompt)
+    let buttons: Vec<str> = []
+    let cancels = false
+    for c in e.children {
+        push_all(mut buttons, walk(c, disabled, false, mut out))
+        if mod_of(c, "cancel") is .Some(_) { cancels = true }
+    }
+    let added = if e.kind == "confirm" && !cancels { "Cancel" } else if e.kind == "alert" && e.children.is_empty() { "OK" } else { "" }
+    if !added.is_empty() {
+        action(mut out, .Press, e.id, [added.clone()], disabled)
+        say(mut out, added)
+        buttons.push("($added)")
+    }
+    for i in controls..out.controls.len() { out.controls[i].dialog = "${e.kind}:${e.text}" }
+    lines.push("== ${e.kind}: ${e.text}")
+    if !e.prompt.is_empty() { lines.push("  ${e.prompt}") }
+    push_all(mut lines, indent(buttons))
+    enclose(mut out, controls, words, e.text)
+}
+
+/// The controls called `name` that are one of `roles`. `"A > B"` is the B inside the section, row or
+/// list item that says A. `""` is a control with no label. A menu bar's items are meant only if nothing
+/// on screen is.
+fn Page.find(s: Page, name: str, roles: [Role]) -> Vec<u64> {
+    let found: Vec<u64> = []
+    let menus: Vec<u64> = []
+    for i in 0..s.controls.len() {
+        let wanted = false
+        for r in roles { if s.controls[i].role == r { wanted = true } }
+        if wanted && answers(s.controls[i], name) {
+            if s.controls[i].bar { menus.push(i) } else { found.push(i) }
+        }
+    }
+    if found.is_empty() { menus } else { found }
+}
+
+priv fn answers(c: Control, name: str) -> bool {
+    if name.is_empty() { return c.names.is_empty() }
+    if c.names.contains(name) { return true }
+    // Each " > " could be where the scope ends.
+    let from: u64 = 0
+    while from < name.len() {
+        let tail = name[from..].clone()
+        let cut: Option<u64> = try tail.find(" > ")
+        let .Some(at) = cut else { return false }
+        let scope = name[..from + at].clone()
+        let rest = name[from + at + 3..].clone()
+        if within(c.scopes, scope) && (if rest.is_empty() { c.names.is_empty() } else { c.names.contains(rest) }) { return true }
+        from += at + 3
+    }
+    false
+}
+
+/// Whether `scopes` hold `scope`, which may itself be `"A > B"`: both of them.
+priv fn within(scopes: Vec<str>, scope: str) -> bool {
+    if scopes.contains(scope) { return true }
+    let cut: Option<u64> = try scope.find(" > ")
+    let .Some(at) = cut else { return false }
+    let first = scope[..at].clone()
+    let rest = scope[at + 3..].clone()
+    scopes.contains(first) && within(scopes, rest)
+}
+
+/// Whether some text is `text`, or holds it with `part`.
+fn Page.says(s: Page, text: str, part: bool) -> bool {
+    for w in s.words {
+        if if part { w.text.contains(text) } else { w.text == text } { return true }
+        let from: u64 = 0
+        while from < text.len() {
+            let tail = text[from..].clone()
+            let cut: Option<u64> = try tail.find(" > ")
+            let .Some(at) = cut else { break }
+            let scope = text[..from + at].clone()
+            let rest = text[from + at + 3..].clone()
+            if within(w.scopes, scope) && (if part { w.text.contains(rest) } else { w.text == rest }) { return true }
+            from += at + 3
+        }
+    }
+    false
+}
+
+fn Page.picture(s: Page) -> str { std.text.join(s.lines, "\n") }

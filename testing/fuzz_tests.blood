@@ -1,0 +1,37 @@
+namespace swiftui.testing
+
+test "random users find nothing wrong with rules that hold" {
+    fresh().fuzz([
+        rule("ticks never go back", { ui => ui.state.ticks >= ui.before.ticks }),
+        rule("at most one timer", { ui => ui.timers().len() <= 1 }),
+        rule("scoops stay in range", { ui => ui.state.count >= 0.0 && ui.state.count <= 2.0 }),
+    ], .{ runs: 100 })
+}
+
+test "a broken rule is found and cut down" {
+    let found = fresh().try_fuzz(
+        [rule("two requests are never in flight", { ui => ui.waiting().len() < 2 })],
+        { mut s, move m, mut c => change(mut s, move m, mut c) },
+    )
+    let .Some(f) = found else { assert false }
+    assert f.actions.len() == 2
+    assert f.report().contains("To see it again: ui.replay([.Click(")
+}
+
+test "a deep one" {
+    // A socket that is open, then lost, after the name was typed and the sound turned on.
+    let found = fresh().try_fuzz(
+        [rule("no loss with sound on", { ui => !(ui.state.on && ui.state.talk.contains("lost offline") && !ui.state.name.is_empty()) })],
+        { mut s, move m, mut c => change(mut s, move m, mut c) },
+        .{ runs: 2000 },
+    )
+    let .Some(f) = found else { assert false }
+    assert f.report().contains(".Type(\"Name\", \"a\")") && f.report().contains("To see it again: ui.replay([")
+    assert f.actions.len() == 4 && f.steps.contains("wss://a.test/chat loses its connection: \"offline\"")
+}
+
+test "the report's replay brings it back" {
+    let ui = fresh()
+    ui.replay([.Type("Name", "a"), .Click("Connect"), .Hear("wss://a.test/chat", 0, .Lost("offline")), .Toggle("Sound")])
+    assert ui.state.on && ui.sees("lost offline")
+}

@@ -1,89 +1,240 @@
+/// Every control, used as a user would use it.
 namespace gallery
 
-/// The node of `kind` whose text is `text`, among children and extras.
-priv fn find(n: swiftui.Node, kind: str, text: str) -> Option<u64> {
-    if n.kind == kind && n.text == text { return .Some(n.id) }
-    for c in n.children {
-        if find(c, kind, text) is .Some(id) { return .Some(id) }
-    }
-    for c in n.extras {
-        if find(c, kind, text) is .Some(id) { return .Some(id) }
-    }
-    .None
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start(), update) }
+
+priv fn titles(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.entries { out.push(e.title.clone()) }
+    out
 }
 
-/// Does what Swift would for an event on that node. False if there is no such node, or it sends nothing.
-priv fn send(mut s: State, kind: str, text: str, move typed: str, value: f64, move args: Vec<f64>) -> bool {
-    let at: u64 = 0
-    let .Some(id) = find(swiftui.to_node<Msg>(view(s), mut at), kind, text) else { return false }
-    let at: u64 = 0
-    let ev = swiftui.Event { id, text: typed, value, args }
-    let .Some(m) = swiftui.message<Msg>(view(s), ev, mut at) else { return false }
-    let cmds = swiftui.Cmds.new<Msg>()
-    update(mut s, move m, mut cmds)
+priv fn keys_differ(entries: Vec<Entry>) -> bool {
+    for i in 0..entries.len() {
+        for j in 0..i { if entries[i].key == entries[j].key { return false } }
+    }
     true
 }
 
-priv fn click(mut s: State, label: str) -> bool { send(mut s, "button", label, "", 0.0, []) }
+test "text fields show what Blood holds" {
+    let ui = app()
+    assert ui.sees("Type your name") && ui.sees("2 lines")
+    ui.type("Name", "Ada")
+    ui.type("Password", "pässword")
+    ui.type("Notes", "one\ntwo\nthree")
+    assert ui.sees("Hello, Ada") && ui.sees("9 bytes, kept in Blood") && ui.sees("3 lines")
+}
+
+test "choices and buttons" {
+    let ui = app()
+    ui.toggle("Sound")
+    ui.pick("Flavour", "Pistachio")
+    ui.pick("Size", "Large")
+    assert ui.sees("Large Pistachio, sound off")
+    ui.increase("Scoops: 2")
+    ui.drag("Level", 0.75)
+    assert ui.sees("Scoops: 3") && ui.sees("Level 75%")
+    assert !ui.enabled("Reset")
+    ui.click("Click me")
+    ui.click("Prominent")
+    ui.click("Like")
+    assert ui.sees("Clicks: 3")
+    ui.click("Reset")
+    assert ui.sees("Clicks: 0") && !ui.enabled("Reset")
+}
+
+test "the sidebar's pages, and a list that is reordered and deleted from" {
+    let ui = app()
+    ui.click("Styles")
+    assert ui.sees("Large title") && !ui.has("Name")
+    ui.back()
+    ui.click("Lists")
+    ui.click("Add")
+    ui.click("Reverse")
+    ui.click("Delete Bread")
+    ui.click("Item 4 > Delete Item 4")
+    assert titles(ui.state) == ["Coffee", "Apples"]
+    ui.move_row("Apples", 0)
+    assert titles(ui.state) == ["Apples", "Coffee"]
+    ui.select("Coffee")
+    assert ui.sees("Chosen: 3")
+    // Swiping the chosen row away leaves nothing chosen.
+    ui.delete("Coffee")
+    assert ui.sees("None chosen") && titles(ui.state) == ["Apples"]
+    // The button behind the row, and the one in its menu, go by the same name.
+    ui.click("Apples > Delete #1")
+    assert ui.sees("No items")
+    ui.refresh()
+    ui.advance(900)
+    assert titles(ui.state) == ["Fetched 5"]
+    ui.click("Fetched 5 > Delete #2")
+    assert ui.sees("No items")
+    ui.click("Controls")
+    assert ui.sees("Type your name")
+}
+
+test "a search hides rows, and a move then changes nothing" {
+    let ui = app()
+    ui.click("Lists")
+    ui.type("Search", "zzz")
+    assert ui.sees("No items") && ui.sees("Press + to make one.")
+    ui.type("Search", "e")
+    assert ui.has("Apples > Delete Apples")
+    ui.move_row("Bread", 0)
+    assert titles(ui.state) == ["Apples", "Bread", "Coffee"]
+}
 
 test "closing a sheet with something typed asks first" {
-    let s = start()
-    s.tab = .Some(5)
-    assert click(mut s, "Sheet") && s.sheet
-    assert send(mut s, "sheet", "", "", 0.0, []) && !s.sheet
+    let ui = app()
+    ui.click("Presentation")
+    ui.click("Sheet")
+    assert !ui.enabled("Alert") && !ui.enabled("Save")
+    ui.dismiss()
+    assert !ui.state.sheet
 
-    assert click(mut s, "Sheet")
-    assert send(mut s, "field", "", "Milk", 0.0, [])
-    assert send(mut s, "sheet", "", "", 0.0, [])
-    assert s.sheet && s.discard
-    assert click(mut s, "Keep editing") && s.sheet && !s.discard
-    assert send(mut s, "sheet", "", "", 0.0, [])
-    assert click(mut s, "Discard") && !s.sheet && !s.discard
-    // Nothing is shown any more, so there is nothing to close.
-    assert !send(mut s, "sheet", "", "", 0.0, [])
+    ui.click("Sheet")
+    ui.type("Title", "Milk")
+    ui.dismiss()
+    assert ui.sees("Discard this item?") && ui.state.sheet && !ui.enabled("Save")
+    ui.click("Keep editing")
+    ui.click("Cancel")
+    ui.click("Discard")
+    assert !ui.state.sheet && ui.enabled("Alert")
+
+    ui.click("Sheet")
+    ui.type("Title", "Eggs")
+    ui.submit("Title")
+    assert !ui.state.sheet && ui.sees("4 items, sound true")
 }
 
-test "going back leaves as many pages as the system says" {
-    let s = start()
-    s.tab = .Some(6)
-    assert click(mut s, "Open the next page") && click(mut s, "Deeper") && click(mut s, "Deeper")
-    assert s.path.len() == 3
-    assert send(mut s, "stack", "", "", 2.0, []) && s.path.len() == 2
-    assert send(mut s, "stack", "", "", 0.0, []) && s.path.is_empty()
+test "popovers, alerts and confirmations close by their buttons or without them" {
+    let ui = app()
+    ui.click("Presentation")
+    ui.click("Popover")
+    ui.toggle("Sound")
+    ui.dismiss()
+    assert !ui.state.popover && !ui.state.sound
+    ui.click("Alert")
+    ui.click("OK")
+    assert !ui.state.alert
+    ui.click("Confirm")
+    ui.click("Cancel")
+    assert !ui.state.confirm && ui.state.entries.len() == 3
+    ui.click("Confirm")
+    ui.click("Delete all")
+    assert !ui.state.confirm && ui.state.entries.is_empty()
 }
 
-test "rows are reordered, deleted and searched" {
-    let s = start()
-    s.tab = .Some(4)
-    assert send(mut s, "onMove", "", "", 0.0, [0.0, 2.0])
-    assert s.entries[0].title == "Bread" && s.entries[2].title == "Apples"
-    assert send(mut s, "onDelete", "", "3", 0.0, [])
-    assert s.entries.len() == 2
-    assert send(mut s, "selection", "", "2", 0.0, []) && s.selected == .Some(2)
-    assert send(mut s, "search", "", "zzz", 0.0, []) && s.query == "zzz"
-    let at: u64 = 0
-    assert find(swiftui.to_node<Msg>(view(s), mut at), "empty", "No items").is_some()
-    // With a search on, the positions don't match the list, so a move changes nothing.
-    assert send(mut s, "search", "zzz", "a", 0.0, [])
-    assert send(mut s, "onMove", "", "", 0.0, [0.0, 1.0]) && s.entries[0].title == "Bread"
+test "going back leaves a pushed page, then the sidebar's" {
+    let ui = app()
+    ui.click("Navigation")
+    ui.click("Open the next page")
+    ui.click("Deeper")
+    ui.click("Deeper")
+    assert ui.sees("Page 3") && !ui.has("Push a page")
+    ui.back()
+    assert ui.state.path.len() == 2
+    ui.click("Back to the start")
+    assert ui.state.path.is_empty() && ui.sees("0 open")
+    ui.click("Push a page")
+    ui.back()
+    ui.back()
+    assert ui.state.tab.is_none()
 }
 
-test "a dragged card stays where it is left" {
-    let s = start()
-    s.tab = .Some(9)
-    assert send(mut s, "onDrag", "", "", 0.0, [1.0, 1.0, 10.0, 5.0])
-    assert send(mut s, "onDrag", "", "", 1.0, [1.0, 1.0, 12.0, 6.0])
-    assert s.x == 12.0 && s.y == 6.0
-    assert send(mut s, "onDrag", "", "", 1.0, [1.0, 1.0, 3.0, 4.0])
-    assert s.x == 15.0 && s.y == 10.0
+test "tabs, menus and the menu bar" {
+    let ui = app()
+    ui.click("Tabs")
+    ui.click("Settings")
+    ui.toggle("Sound #1")
+    assert !ui.state.sound
+    ui.click("Menus")
+    // The icon menu beside it has the same item.
+    ui.click("Add item #1")
+    ui.click("More > Delete all")
+    assert ui.state.entries.is_empty()
+    ui.click("Count a click")
+    ui.click("Count a click (⌘K)")
+    assert ui.state.clicks == 2
+    ui.click("Add Item")
+    ui.click("Go To > Lists")
+    assert ui.sees("Item 5")
 }
 
-test "leaving one field for another moves the focus once" {
-    let s = start()
-    s.tab = .Some(3)
-    assert click(mut s, "Focus email") && s.focus == 1
-    // SwiftUI reports both, in either order.
-    update(mut s, .Focus(2, true), mut swiftui.Cmds.new<Msg>())
-    update(mut s, .Focus(1, false), mut swiftui.Cmds.new<Msg>())
-    assert s.focus == 2
+test "gestures and Dark Mode" {
+    let ui = app()
+    ui.dark(true)
+    ui.click("Styles")
+    assert ui.sees("Drawn in Dark Mode")
+    ui.click("Gestures")
+    ui.click("Tap, double tap or hold")
+    ui.expect("Tapped")
+    ui.double_click("Tap, double tap or hold")
+    ui.expect("Double tapped")
+    ui.hold("Tap, double tap or hold")
+    ui.expect("Held")
+    ui.hover("Move over me")
+    ui.expect("Pointer inside")
+    ui.hover("Pointer inside", false)
+    ui.expect("Move over me")
+    ui.drag_by("Drag me", 12.0, 6.0)
+    ui.drag_by("Drag me", 3.0, 4.0)
+    ui.expect("Moved 15, 10")
+}
+
+test "Return moves to the next field, and the keyboard is only ever in one" {
+    let ui = app()
+    ui.click("Text input")
+    ui.type("Email", "a@b.c")
+    assert ui.state.focus == 1
+    ui.submit("Email")
+    assert ui.state.focus == 2
+    ui.type("Phone", "555")
+    ui.focus_on("Email")
+    assert ui.state.focus == 1
+    ui.submit("Phone")
+    ui.expect("Sent a@b.c and 555")
+}
+
+test "random users find every control in order" {
+    app().fuzz([
+        swiftui.testing.rule("the scoops and level stay in range", { ui =>
+            ui.state.count >= 0.0 && ui.state.count <= 5.0 && ui.state.level >= 0.0 && ui.state.level <= 1.0
+        }),
+        swiftui.testing.rule("the choices stay ones that exist", { ui => ui.state.flavour < 3 && ui.state.size < 3 }),
+        swiftui.testing.rule("each entry keeps its own key", { ui => keys_differ(ui.state.entries) }),
+    ], .{ runs: 100 })
+}
+
+/// What should hold however the sheets, pages, lists and fields are used.
+priv fn rules() -> Vec<swiftui.testing.Rule<State, Msg>> {
+    [
+        swiftui.testing.rule("each entry keeps its own key", { ui => keys_differ(ui.state.entries) }),
+        swiftui.testing.rule("the question about discarding only comes over its sheet", { ui =>
+            !ui.state.discard || ui.state.sheet
+        }),
+        swiftui.testing.rule("the chosen row is still there", { ui =>
+            if ui.state.selected is .Some(k) {
+                let there = false
+                for i in 0..ui.state.entries.len() { if ui.state.entries[i].key == k { there = true } }
+                there
+            } else { true }
+        }),
+        swiftui.testing.rule("the keyboard is in one field at most", { ui => ui.state.focus < 3 }),
+        swiftui.testing.rule("pages are numbered from the start", { ui =>
+            let good = true
+            for i in 0..ui.state.path.len() { if ui.state.path[i] != i + 1 { good = false } }
+            good
+        }),
+    ]
+}
+
+test "random users of the sheets, pages and lists" {
+    for tab in [3u64, 4, 5, 6, 8, 9] {
+        let ui = app()
+        ui.state.tab = .Some(tab)
+        ui.fuzz(rules(), .{ runs: 30, steps: 40 })
+    }
 }

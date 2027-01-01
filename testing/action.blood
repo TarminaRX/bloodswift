@@ -1,0 +1,98 @@
+/// Everything that can happen to an app: what a user does, and what the clock and the network do.
+namespace swiftui.testing
+
+/// One thing that happens. A name is what the user sees or hears; `"Download > Stop"` is the Stop
+/// inside the section, row or list item that says Download.
+@derive(Show)
+pub enum Action {
+    Click(str)
+    Toggle(str)
+    /// Replaces what a field holds, one keystroke at a time.
+    Type(str, str)
+    Pick(str, str)
+    Drag(str, f64)
+    Increase(str)
+    Decrease(str)
+    /// The system's back: off the top page of a stack, or else off a sidebar's page, as on a narrow screen.
+    Back
+    /// Return, in a field.
+    Submit(str)
+    /// The keyboard moves to a field.
+    Focus(str)
+    /// Escape, a click outside or a swipe down, on the sheet, popover or dialog that is up.
+    Dismiss
+    /// Swipes a row away, or selects it and presses Delete.
+    Delete(str)
+    /// Selects a row.
+    Select(str)
+    /// Drags a row to this position.
+    Move(str, u64)
+    /// Pulls a list down.
+    Refresh
+    DoubleClick(str)
+    /// A long press.
+    Hold(str)
+    /// Drags a view this far across and down.
+    DragBy(str, f64, f64)
+    /// The pointer comes over a view, or leaves it.
+    Hover(str, bool)
+    /// The system turns Dark Mode on or off.
+    Dark(bool)
+    /// Lets this many milliseconds pass.
+    Wait(u64)
+    /// The waiting timer at this place goes off, whatever the clock says.
+    Fire(u64)
+    /// The held background job at this place finishes.
+    Finish(u64)
+    /// News for the request or socket to a URL: the oldest that matches, or the one this far after it.
+    Hear(str, u64, News)
+}
+
+/// What a server or the network can do.
+@derive(Show)
+pub enum News {
+    /// Status, body and headers.
+    Reply(u64, str, Vec<swiftui.Header>)
+    Failed(str)
+    /// Bytes received, and the size if the server gave it.
+    Progress(u64, Option<u64>)
+    /// The next piece of a streamed body.
+    Part(str)
+    Opened
+    Text(str)
+    Lost(str)
+    /// Code and reason.
+    Closed(u64, str)
+}
+
+priv fn quoted(s: str) -> str {
+    let short = s.replace("\n", "⏎")
+    if short.len() <= 60 { return "\"$short\"" }
+    let out = ""
+    let n: u64 = 0
+    for c in std.text.chars(short) {
+        if n == 60 { return "\"$out…\"" }
+        out.push_char(c)
+        n += 1
+    }
+    "\"$out\""
+}
+
+priv fn nth(n: u64) -> str { if n == 0 { "" } else { " (number ${n + 1})" } }
+
+priv fn hearsay(url: str, n: u64, news: News) -> str {
+    let to = "$url${nth(n)}"
+    match news {
+        .Reply(status, body, _) => "the server answers $to with $status ${quoted(body)}"
+        .Failed(why) => "$to fails: ${quoted(why)}"
+        .Progress(got, total) => match total {
+            .Some(all) => "$to has received $got of $all bytes"
+            .None => "$to has received $got bytes"
+        }
+        .Part(text) => "part of $to arrives: ${quoted(text)}"
+        .Opened => "the socket $to opens"
+        .Text(text) => "the server sends ${quoted(text)} on $to"
+        .Lost(why) => "$to loses its connection: ${quoted(why)}"
+        .Closed(code, reason) => "the server closes $to: $code ${quoted(reason)}"
+    }
+}

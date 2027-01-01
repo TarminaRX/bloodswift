@@ -1,5 +1,70 @@
-/// Round trips through Swift, with no window.
+/// The app's own logic with the testing kit, then round trips through Swift, with no window.
 namespace clock
+
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+/// The app just launched, with its count stubbed out: the real one takes seconds.
+priv fn app() -> swiftui.testing.Ui<State, Msg> needs { std.test.Asserts } {
+    let ui = swiftui.testing.open(start(), update)
+    ui.fake_jobs({ move m => match move m { .CountUpTo(_) => .Counted(7), other => other } })
+    ui.launch(.Launch)
+    ui
+}
+
+test "the clock runs from the start, and stops when told" {
+    let ui = app()
+    ui.advance(3500)
+    assert ui.sees("3 seconds")
+    ui.click("Stop")
+    ui.advance(60000)
+    assert ui.sees("3 seconds") && ui.timers().is_empty()
+    ui.click("Start")
+    ui.advance(1000)
+    assert ui.sees("4 seconds")
+}
+
+test "counting says so, and can't be started twice" {
+    let ui = app()
+    ui.hold_jobs()
+    ui.click("Count primes")
+    assert ui.sees("Counting...") && !ui.has("Count primes")
+    ui.finish_job()
+    assert ui.sees("7 primes below 60 million") && ui.has("Count primes")
+}
+
+test "a newer fetch replaces the one in flight" {
+    let ui = app()
+    ui.type("Address", "https://second.test/")
+    ui.click("Fetch")
+    assert ui.waiting() == ["https://second.test/"] && ui.sees("Fetching...")
+    ui.reply("second", "hello")
+    assert ui.sees("HTTP 200, 5 bytes")
+    ui.click("Fetch")
+    ui.fail("second", "offline")
+    assert ui.sees("Failed: offline")
+}
+
+/// Rules for every user: one clock, never ticking while stopped, and one fetch at a time.
+priv fn rules() -> Vec<swiftui.testing.Rule<State, Msg>> {
+    [
+        swiftui.testing.rule("a stopped clock never ticks", { ui => !(ui.before.timer == 0 && ui.state.ticks > ui.before.ticks) }),
+        swiftui.testing.rule("there is a timer only while it runs, and only one", { ui =>
+            ui.timers().len() == if ui.state.timer == 0 { 0 } else { 1 }
+        }),
+        swiftui.testing.rule("one fetch at a time", { ui => ui.waiting().len() <= 1 }),
+    ]
+}
+
+test "random users keep the rules" {
+    app().fuzz(rules(), .{ runs: 100 })
+}
+
+test "and so does every order of clicks, timers and replies" {
+    // The seconds counted are left out: nothing reads them, and they would never end.
+    app().prove(rules(), { s, ids => "${ids.place(s.timer)} ${ids.place(s.fetch)} ${s.counting} ${s.primes} ${s.page} ${s.address}" })
+}
+
+// Through Swift: real timers, background threads and a server on this machine.
 
 /// The app after `messages`, with its commands run for at most `limit` ms.
 priv fn play(move state: State, move messages: Vec<Msg>, limit: u64, mut left: u64) -> State needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
@@ -68,13 +133,5 @@ test "a GET reports the status and body, or why it failed" {
         // Nothing listens there any more, so the connection is refused.
         assert fetch("http://127.0.0.1:$port/").starts_with("Failed: ")
         assert fetch("not a url").starts_with("Failed: not an http or https address")
-    }
-}
-
-test "a newer fetch replaces the one in flight" {
-    provide { swiftui.Live } {
-        let left: u64 = 0
-        let after = play(start(), [.Address("first"), .Fetch, .Address("second"), .Fetch], 10000, mut left)
-        assert after.page == "Failed: not an http or https address: second" && left == 0
     }
 }

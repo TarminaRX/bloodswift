@@ -1,0 +1,337 @@
+/// An app under test: its state, what is on screen, and the commands it is waiting on. No window,
+/// no Swift and no real time.
+namespace swiftui.testing
+
+/// What an app's tests say once, so the kit can draw its screen:
+///
+/// ```blood
+/// impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+/// ```
+///
+/// Blood can't keep a generic `view` function in a struct, which is why it isn't passed to [[open]].
+pub trait App<M> { fn draw(state: Self) -> swiftui.View<M> from {} }
+
+/// A request or socket the app asked for.
+pub struct Asked {
+    url: str
+    /// "GET", "POST" and so on, or "" for a socket.
+    method: str
+    headers: Vec<swiftui.Header>
+    body: str
+    save_to: str
+    stream: bool
+    progress: bool
+}
+
+priv struct Sent { url: str, text: str }
+
+/// A command still to finish.
+priv struct Pending<M> {
+    request: swiftui.Request
+    /// When a timer goes off.
+    due: u64
+    /// The message a background job works on.
+    job: Option<M>
+    /// A socket's state: connected, or lost and trying again.
+    open: bool
+    lost: bool
+}
+
+/// An app under test. Made by [[open]] or [[hosted]].
+pub struct Ui<S, M> {
+    pub state: S
+    /// The state before the last thing that happened, for rules such as "a stopped timer never ticks".
+    pub before: S
+    priv update: Option<fn(mut S, move M, mut swiftui.Cmds<M>) -> ()>
+    priv cmds: swiftui.Cmds<M>
+    priv now: u64
+    priv pending: Vec<Pending<M>>
+    priv asked: Vec<Asked>
+    priv sent: Vec<Sent>
+    priv held: bool
+    priv work: Option<fn(move M) -> M>
+}
+
+/// The app on `start`, ready to use. `update` must be a function that needs no services; see
+/// [[hosted]] for one that does.
+pub fn open<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    move start: S,
+    update: fn(mut S, move M, mut swiftui.Cmds<M>) -> (),
+) -> Ui<S, M> {
+    let ui = hosted<S, M>(move start)
+    ui.update = .Some(update.clone())
+    ui
+}
+
+/// For an `update` that needs services. Nothing can keep such a function, so it is handed over with
+/// each thing that happens, inside the test's stand-ins:
+///
+/// ```blood
+/// provide { foundation.Defaults.Memory } {
+///     let ui = swiftui.testing.hosted<State, Msg>(load())
+///     ui.act(.Click("Add"), saving)
+/// }
+/// ```
+pub fn hosted<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    move start: S,
+) -> Ui<S, M> {
+    let before = start.clone()
+    Ui {
+        state: start, before, update: .None, cmds: swiftui.Cmds.new<M>(), now: 0, pending: [], asked: [], sent: [],
+        held: false, work: .None,
+    }
+}
+
+// What is on screen.
+
+priv fn tree<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(state: S) -> swiftui.Node {
+    let at: u64 = 0
+    swiftui.to_node<M>(App.draw(state), mut at)
+}
+
+fn Ui.page<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) -> Page {
+    read(tree<S, M>(ui.state))
+}
+
+/// The screen as text, for a failure message or to compare whole.
+pub fn Ui.screen<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) -> str {
+    ui.page().picture()
+}
+
+/// Whether `text` is on screen, whole: a line of text, a label, what a field holds, a picker's
+/// choice. `"Download > Saved"` looks only inside what says Download.
+pub fn Ui.sees<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, text: str) -> bool {
+    ui.page().says(text, false)
+}
+
+/// Fails the test unless [[Ui.sees]] `text`, and then says what is on screen instead. Inside `assert`,
+/// `sees` can only say that it was false.
+pub fn Ui.expect<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, text: str) needs { std.test.Asserts } {
+    if !ui.sees(text) { ui.broke("expected to see \"$text\"") }
+}
+
+/// Like [[Ui.sees]], for part of a text.
+pub fn Ui.mentions<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, part: str) -> bool {
+    ui.page().says(part, true)
+}
+
+priv fn every_role() -> [Role; 18] {
+    [
+        Role.Press, Role.Toggle, Role.Field, Role.Slider, Role.Stepper, Role.Picker, Role.Tab, Role.Progress, Role.Image,
+        Role.Submit, Role.Focus, Role.DoubleClick, Role.Hold, Role.Drag, Role.Hover, Role.Delete, Role.Select, Role.Move,
+    ]
+}
+
+/// Whether there is a control called `name`.
+pub fn Ui.has<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> bool {
+    !ui.page().find(name, every_role()).is_empty()
+}
+
+/// Whether there is a control called `name` and the user can use it.
+pub fn Ui.enabled<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> bool {
+    let page = ui.page()
+    for i in page.find(name, every_role()) {
+        if !page.controls[i].disabled { return true }
+    }
+    false
+}
+
+/// The one control of `roles` called `name`, by its place on the page, or why there is none.
+fn Page.only(page: Page, name: str, roles: [Role]) -> std.Result<u64, str> {
+    let found = page.find(name, roles)
+    if found.len() == 1 { return .Ok(found[0]) }
+    // "Delete #2" is the second of those called "Delete".
+    if found.is_empty() {
+        for n in 1u64..100 {
+            let end = " #$n"
+            if !name.ends_with(end) { continue }
+            let all = page.find(name[..name.len() - end.len()].clone(), roles)
+            if n <= all.len() { return .Ok(all[n - 1]) }
+        }
+    }
+    let what = if roles.len() > 1 && roles[0] == .Press { "thing to click" } else { role_name(roles[0]) }
+    let plural = if what.starts_with("thing ") || what.starts_with("row ") || what.starts_with("field ") {
+        what.replace("thing ", "things ").replace("row ", "rows ").replace("field ", "fields ")
+    } else { "${what}s" }
+    let called = if name.is_empty() { "without a label" } else { "called \"$name\"" }
+    if found.is_empty() {
+        let other = page.find(name, every_role())
+        if !other.is_empty() {
+            return .Err("there is no $what $called. There is a ${role_name(page.controls[other[0]].role)} $called")
+        }
+        let names: Vec<str> = []
+        for c in page.controls {
+            for r in roles {
+                if c.role == r { names.push(if c.names.is_empty() { "one without a label" } else { "\"${c.names[0]}\"" }) }
+            }
+        }
+        let there = if names.is_empty() { "Nothing of the kind is on screen" } else { "The $plural on screen: ${std.text.join(names, ", ")}" }
+        return .Err("there is no $what $called. $there")
+    }
+    let places: Vec<str> = []
+    for i in found { places.push("\"${page.address(i, roles)}\"") }
+    .Err("${found.len()} $plural are $called. Say which: ${std.text.join(places, " or ")}")
+}
+
+/// Like [[Page.only]], for one the user means to use.
+fn Page.usable(page: Page, name: str, roles: [Role]) -> std.Result<u64, str> {
+    let found = page.only(name, roles)
+    if found is .Ok(i) {
+        if page.controls[i].disabled {
+            let why = if page.modal.is_some() { "disabled, or behind the sheet or dialog that is up" } else { "disabled" }
+            return .Err("the ${role_name(page.controls[i].role)} \"$name\" is $why")
+        }
+    }
+    found
+}
+
+fn Ui.look<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    ui: Ui<S, M>,
+    name: str,
+    roles: [Role],
+) -> std.Result<(Page, u64), str> {
+    let page = ui.page()
+    match page.only(name, roles) {
+        .Ok(i) => .Ok((page, i))
+        .Err(why) => .Err(why)
+    }
+}
+
+/// What the field, secure field or text editor `name` holds.
+pub fn Ui.field<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> str needs { std.test.Asserts } {
+    match ui.look(name, [Role.Field]) {
+        .Ok((page, i)) => page.controls[i].text.clone()
+        .Err(why) => {
+            ui.broke(why)
+            ""
+        }
+    }
+}
+
+/// Whether the toggle `name` is on.
+pub fn Ui.checked<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> bool needs { std.test.Asserts } {
+    match ui.look(name, [Role.Toggle]) {
+        .Ok((page, i)) => page.controls[i].on
+        .Err(why) => {
+            ui.broke(why)
+            false
+        }
+    }
+}
+
+/// Where the slider, stepper or progress bar `name` is.
+pub fn Ui.number<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> f64 needs { std.test.Asserts } {
+    match ui.look(name, [Role.Slider, Role.Stepper, Role.Progress]) {
+        .Ok((page, i)) => page.controls[i].value
+        .Err(why) => {
+            ui.broke(why)
+            0.0
+        }
+    }
+}
+
+/// The choice the picker `name` shows.
+pub fn Ui.selected<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, name: str) -> str needs { std.test.Asserts } {
+    match ui.look(name, [Role.Picker]) {
+        .Ok((page, i)) => {
+            let at = page.controls[i].value
+            if at >= 0.0 && at < page.controls[i].options.len().to_f64() { page.controls[i].options[at.to_u64()].clone() } else { "" }
+        }
+        .Err(why) => {
+            ui.broke(why)
+            ""
+        }
+    }
+}
+
+// What the app asked for.
+
+/// Every request and socket the app has asked for, oldest first, finished or not.
+pub fn Ui.requests<S, M>(ui: Ui<S, M>) -> Vec<Asked> { ui.asked.clone() }
+
+/// The URLs still awaiting an answer, and open sockets. A cancelled one is gone.
+pub fn Ui.waiting<S, M>(ui: Ui<S, M>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in ui.pending {
+        if p.request.kind == "fetch" || p.request.kind == "connect" { out.push(p.request.url.clone()) }
+    }
+    out
+}
+
+/// The milliseconds each waiting timer has left, in the order they were set.
+pub fn Ui.timers<S, M>(ui: Ui<S, M>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in ui.pending {
+        if p.request.kind == "after" { out.push(if p.due > ui.now { p.due - ui.now } else { 0 }) }
+    }
+    out
+}
+
+/// What the app has sent on the socket to `url`, as text; bytes are in base64. `""` is any socket.
+pub fn Ui.sent<S, M>(ui: Ui<S, M>, url: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in ui.sent {
+        if url.is_empty() || s.url.contains(url) { out.push(s.text.clone()) }
+    }
+    out
+}
+
+/// Milliseconds the test has let pass.
+pub fn Ui.now<S, M>(ui: Ui<S, M>) -> u64 { ui.now }
+
+// Background jobs.
+
+/// Background jobs now wait for [[Ui.finish_job]], instead of finishing as soon as they are asked for.
+pub fn Ui.hold_jobs<S, M>(mut ui: Ui<S, M>) { ui.held = true }
+
+/// Runs `work` instead of the app's [[swiftui.Message.perform]], for jobs too slow or too unsure to
+/// run in a test.
+pub fn Ui.fake_jobs<S, M>(mut ui: Ui<S, M>, work: fn(move M) -> M) { ui.work = .Some(work.clone()) }
+
+// Failing.
+
+/// The screen, and what the app is still waiting for.
+fn Ui.scene<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) -> str {
+    let out = "On screen:"
+    for line in std.text.split(ui.screen(), "\n") { out.push("\n  $line") }
+    let waits: Vec<str> = []
+    for p in ui.pending {
+        let r = p.request.kind.clone()
+        match r {
+            "after" => waits.push("a timer, ${if p.due > ui.now { p.due - ui.now } else { 0 }} ms from now")
+            "fetch" => waits.push("${p.request.method} ${p.request.url}")
+            "connect" => waits.push("a socket to ${p.request.url}, ${if p.open { "open" } else if p.lost { "lost" } else { "not yet open" }}")
+            _ => waits.push("a background job")
+        }
+    }
+    if !waits.is_empty() { out.push("\nWaiting for: ${std.text.join(waits, "; ")}") }
+    out
+}
+
+fn Ui.broke<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>, why: str) needs { std.test.Asserts } {
+    std.test.fail_msg("$why.\n${ui.scene()}")
+}
+
+/// Whether `said` picks out control `i` alone.
+fn Page.means(page: Page, said: str, roles: [Role], i: u64) -> bool {
+    let found = page.find(said, roles)
+    found.len() == 1 && found[0] == i
+}
+
+/// The shortest name that means control `i` and no other: its label, then one with a section or row
+/// before it, then its number among those alike.
+fn Page.address(page: Page, i: u64, roles: [Role]) -> str {
+    let name = if page.controls[i].names.is_empty() { "" } else { page.controls[i].names[0].clone() }
+    if page.means(name, roles, i) { return name }
+    let n = page.controls[i].scopes.len()
+    for j in 0..n {
+        // The outermost and best first: see `enclose`.
+        let scoped = "${page.controls[i].scopes[n - 1 - j]} > $name"
+        if page.means(scoped, roles, i) { return scoped }
+    }
+    let alike = page.find(name, roles)
+    for k in 0..alike.len() {
+        if alike[k] == i { return "$name #${k + 1}" }
+    }
+    name
+}

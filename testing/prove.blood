@@ -1,0 +1,255 @@
+/// Every possible user: each order of clicks, timers and replies, explored breadth first by `verify`'s
+/// model checker, so that a rule that holds there holds, and one that doesn't comes with the shortest
+/// way to break it.
+namespace swiftui.testing
+
+/// The commands still waiting, for a [[Ui.prove]] key to name ids by.
+pub struct Ids { priv ids: Vec<u64> }
+
+/// Where command `id` stands among those waiting, from 1, or 0 if it isn't. Ids grow forever, so a
+/// key must never hold one: `"${ids.place(s.timer)}"` says which timer the state means.
+pub fn Ids.place(w: Ids, id: u64) -> u64 {
+    for i in 0..w.ids.len() {
+        if w.ids[i] == id { return i + 1 }
+    }
+    0
+}
+
+/// How far [[Ui.prove]] looks.
+pub struct Limits {
+    /// Gives up past this many different states.
+    states: u64 = 20000
+    /// Looks only this many steps deep, which proves nothing about longer ones.
+    depth: Option<u64> = .None
+    /// What gets typed into fields and sent on sockets.
+    words: Vec<str> = ["", "a"]
+    /// What servers answer with.
+    bodies: Vec<str> = [""]
+}
+
+/// What [[Ui.prove]] covered. `complete` unless a `depth` cut it short.
+@derive(Copy, Eq, Show)
+pub struct Checked { states: u64, edges: u64, depth: u64, complete: bool }
+
+pub enum Unproved {
+    Broken(Failure)
+    /// The checker couldn't finish.
+    GaveUp(str)
+}
+
+/// One state of the app and its world, told apart from others by `key` alone. The app itself waits in
+/// a box, which keeps this free of the app's types: Blood would count any copy of those as borrowed.
+priv struct Snap { seed: u64, key: str, broken: Option<str> }
+
+impl std.Eq for Snap {
+    fn eq(a: Snap, b: Snap) -> bool { a.key == b.key }
+}
+
+impl std.Hash for Snap {
+    fn hash(s: Snap) -> u64 { std.hash.fnv1a(s.key) }
+}
+
+/// An app's data without its functions, which a box can't hold.
+priv struct Seed<S, M> {
+    state: S
+    before: S
+    cmds: swiftui.Cmds<M>
+    pending: Vec<Pending<M>>
+}
+
+/// Every state met, each once, in one box: Blood allows only 65,535 boxes alive.
+priv struct Store<S, M> { seeds: Vec<Seed<S, M>>, index: Map<str, u64> }
+
+priv struct Checker<S, M> {
+    store: u64
+    key_of_start: str
+    broken_at_start: Option<str>
+    rules: Vec<Rule<S, M>>
+    key: fn(S, Ids) -> str
+    update: fn(mut S, move M, mut swiftui.Cmds<M>) -> ()
+    work: Option<fn(move M) -> M>
+    words: Vec<str>
+    bodies: Vec<str>
+}
+
+fn Ui.ids<S, M>(ui: Ui<S, M>) -> Ids {
+    let ids: Vec<u64> = []
+    for p in ui.pending { ids.push(p.request.id) }
+    Ids { ids }
+}
+
+priv fn seed<S: std.Storable + std.Clone, M: std.Portable + std.Storable + std.Clone>(ui: Ui<S, M>) -> Seed<S, M> {
+    Seed { state: ui.state.clone(), before: ui.before.clone(), cmds: ui.cmds.clone(), pending: ui.pending.clone() }
+}
+
+/// The author's key, then what is waiting: each command with the message it will bring.
+priv fn signature<S: std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone + std.Show>(
+    ui: Ui<S, M>,
+    mine: str,
+    broken: Option<str>,
+) -> str {
+    let out = mine.clone()
+    for p in ui.pending {
+        let r = p.request.clone()
+        let message = match p.job.clone() {
+            .Some(m) => "$m"
+            // The message a command will bring is the one thing kept from us, so a copy delivers it.
+            .None => {
+                let copy = ui.cmds.clone()
+                match copy.deliver<M>(swiftui.Delivery { id: r.id }, []) {
+                    .Some(m) => "$m"
+                    .None => ""
+                }
+            }
+        }
+        out.push("|${r.kind} ${r.ms} ${r.method} ${r.url} ${p.open} ${p.lost} $message")
+    }
+    if broken is .Some(name) { out.push("|broke $name") }
+    out
+}
+
+impl<S: App<M> + std.Portable + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone + std.Show> verify.Model<Snap, Action> for Checker<S, M> {
+    fn init(c: Checker<S, M>, mut out: Vec<Snap>) {
+        out.push(Snap { seed: 0, key: c.key_of_start.clone(), broken: c.broken_at_start.clone() })
+    }
+
+    fn actions(c: Checker<S, M>, s: Snap, mut out: Vec<Action>) {
+        if s.broken.is_some() { return }
+        let _ = std.hot.with_box_mut<Store<S, M>, u64>(c.store, |mut store: Store<S, M>| -> u64 {
+            let ui = revive<S, M>(store.seeds[s.seed], c.work.clone())
+            let dice = Dice { seed: 0, rolls: 0 }
+            for a in ui.page().moves(c.words, mut dice, false) { out.push(a.clone()) }
+            for a in ui.replies(c.words, c.bodies, mut dice, false) { out.push(a.clone()) }
+            // Time isn't modelled: any waiting timer may be the next to go off.
+            for i in 0..ui.places("after").len() { out.push(.Fire(i)) }
+            0
+        })
+    }
+
+    fn step(c: Checker<S, M>, s: Snap, a: Action) -> Option<Snap> {
+        let next: Option<Snap> = .None
+        let _ = std.hot.with_box_mut<Store<S, M>, u64>(c.store, |mut store: Store<S, M>| -> u64 {
+            let ui = revive<S, M>(store.seeds[s.seed], c.work.clone())
+            ui.take(a.clone(), c.update.clone())
+            let broken = ui.broken(c.rules)
+            // Rules judged the step above; what it sent and asked is no part of where we are now.
+            ui.forget()
+            // Written into a new string: a stored function's result counts as borrowed from the state.
+            let key_of = c.key
+            let mine = "${key_of(ui.state, ui.ids())}"
+            let key = signature<S, M>(ui, mine, broken)
+            let at = match store.index.lookup(key) {
+                .Some(met) => met
+                .None => {
+                    let new = store.seeds.len()
+                    store.seeds.push(seed<S, M>(ui))
+                    store.index.insert(key.clone(), new)
+                    new
+                }
+            }
+            next = .Some(Snap { seed: at, key, broken })
+            0
+        })
+        next
+    }
+
+    fn check(_c: Checker<S, M>, s: Snap, mut broken: Vec<verify.FailureId>) {
+        if s.broken is .Some(name) { broken.push(verify.FailureId.invariant(name, .Custom(name.clone()))) }
+    }
+}
+
+/// The app as it was kept, ready to be stepped.
+priv fn revive<S: std.Storable + std.Clone, M: std.Portable + std.Storable + std.Clone>(
+    seed: Seed<S, M>,
+    move work: Option<fn(move M) -> M>,
+) -> Ui<S, M> {
+    Ui {
+        state: seed.state.clone(), before: seed.before.clone(), update: .None, cmds: seed.cmds.clone(), now: 0,
+        pending: seed.pending.clone(), asked: [], sent: [], held: true, work,
+    }
+}
+
+/// Does `a` with a stored `update`.
+fn Ui.take<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    a: Action,
+    update: fn(mut S, move M, mut swiftui.Cmds<M>) -> (),
+) {
+    let _ = ui.attempt(a, { mut s, move m, mut c => update(mut s, move m, mut c) })
+}
+
+/// Drops the history and the clock, so that states differ only by what can still matter.
+priv fn Ui.forget<S, M>(mut ui: Ui<S, M>) {
+    ui.asked.clear()
+    ui.sent.clear()
+    ui.now = 0
+    for i in 0..ui.pending.len() { ui.pending[i].due = ui.pending[i].request.ms }
+}
+
+/// [[Ui.prove]] without failing the test.
+pub fn Ui.try_prove<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone + std.Show>(
+    ui: Ui<S, M>,
+    rules: Vec<Rule<S, M>>,
+    key: fn(S, Ids) -> str,
+    limits: Limits = Limits {},
+) -> std.Result<Checked, Unproved> {
+    let .Some(update) = ui.update.clone() else {
+        return .Err(.GaveUp("the checker keeps `update`, so it takes an app from `open`, not `hosted`"))
+    }
+    let first = ui.clone()
+    first.held = true
+    let broken = first.broken(rules)
+    first.forget()
+    let mine = "${key(first.state, first.ids())}"
+    let key_of_start = signature<S, M>(first, mine, broken.clone())
+    let index = Map.new<str, u64>()
+    index.insert(key_of_start.clone(), 0)
+    let store = std.hot.box_new<Store<S, M>>(Store { seeds: [seed<S, M>(first)], index })
+    let checker = Checker {
+        store, key_of_start, broken_at_start: broken, rules: rules.clone(), key: key.clone(), update: update.clone(),
+        work: first.work.clone(), words: limits.words.clone(), bodies: limits.bodies.clone(),
+    }
+    let spec = verify.spec<Checker<S, M>, Snap, Action>(move checker)
+    let found = spec.try_explore(verify.ExploreOptions { name: "app", max_states: .Some(limits.states), max_depth: limits.depth })
+    let _ = std.hot.box_into_inner<Store<S, M>>(store)
+    match found.verdict {
+        .Proved { stats: .Graph { states, edges, depth, .. } } => .Ok(Checked { states, edges, depth: depth.to_u64(), complete: true })
+        .Bounded { states, edges, depth, reason } => {
+            if reason is .MaxDepth {
+                .Ok(Checked { states, edges, depth: depth.to_u64(), complete: false })
+            } else {
+                .Err(.GaveUp("more than ${limits.states} states. Make the key coarser, or set a depth"))
+            }
+        }
+        .Violated { id, witness: .Trace { steps, .. }, .. } => {
+            let update = update.clone()
+            let (told, scene) = tell<S, M>(first, steps, { mut s, move m, mut c => update(mut s, move m, mut c) })
+            .Err(.Broken(Failure { rule: id.op.clone(), actions: steps.clone(), steps: told, scene, how: "no shorter way breaks it" }))
+        }
+        .Unknown { detail, .. } => .Err(.GaveUp(detail.clone()))
+        _ => .Err(.GaveUp("the checker answered in a way this kit doesn't know"))
+    }
+}
+
+/// Explores everything that can happen to the app from where it is now, and fails the test unless every
+/// rule holds all the way, with the shortest way to break the one that didn't.
+///
+/// `key` names what matters about a state, in text. Two states with the same key count as one, so what
+/// it leaves out is not explored further: leave out only what `update` never reads, such as a running
+/// count. Commands waiting, and the messages they bring, are added to it already. A failure is always
+/// real; a pass is as good as the key.
+///
+/// Rules may read `ui.state`, `ui.before`, the screen, what is waiting, and what the last step sent
+/// or asked for; not older history. Time isn't modelled: any timer may go off before any other.
+pub fn Ui.prove<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone + std.Show>(
+    ui: Ui<S, M>,
+    rules: Vec<Rule<S, M>>,
+    key: fn(S, Ids) -> str,
+    limits: Limits = Limits {},
+) needs { std.test.Asserts } {
+    match ui.try_prove(rules, key, limits) {
+        .Ok(_) => ()
+        .Err(.Broken(f)) => std.test.fail_msg(f.report())
+        .Err(.GaveUp(why)) => std.test.fail_msg("couldn't prove the rules: $why")
+    }
+}

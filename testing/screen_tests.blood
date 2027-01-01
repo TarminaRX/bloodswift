@@ -1,0 +1,34 @@
+namespace swiftui.testing
+
+priv fn node(id: u64, move kind: str, text: str, move children: Vec<swiftui.Node> = []) -> swiftui.Node {
+    let n = swiftui.Node { id, kind }
+    n.text = text.clone()
+    n.children = children
+    n
+}
+
+test "a kind of view the kit has never heard of is shown and left alone" {
+    let page = read(node(0, "calendar", "June", [node(1, "button", "Today")]))
+    assert page.picture() == "?calendar June\n(Today)"
+    assert page.says("June", false) && page.only("Today", [Role.Press]) == .Ok(0)
+}
+
+test "controls with one label are told apart by their row, or else counted" {
+    let rows = node(0, "column", "", [
+        node(1, "row", "", [node(2, "text", "Milk"), node(3, "button", "Delete")]),
+        node(4, "row", "", [node(5, "text", "Eggs"), node(6, "button", "Delete")]),
+        node(7, "row", "", [node(8, "button", "Delete")]),
+        node(9, "row", "", [node(10, "button", "Delete")]),
+    ])
+    let page = read(rows)
+    assert page.only("Delete", [Role.Press]) == .Err("4 buttons are called \"Delete\". Say which: \"Milk > Delete\" or \"Eggs > Delete\" or \"Delete #3\" or \"Delete #4\"")
+    assert page.only("Eggs > Delete", [Role.Press]) == .Ok(1)
+    assert page.address(0, [Role.Press]) == "Milk > Delete"
+    assert page.address(2, [Role.Press]) == "Delete #3" && page.only("Delete #3", [Role.Press]) == .Ok(2)
+}
+
+test "a failure's actions print as code that reads back the same" {
+    assert code(.Drag("Size", 22.0)) == r#".Drag("Size", 22.0)"#
+    assert code(.Type("a$$b", "q\"x\\y\nz")) == r#".Type("a$$b", "q\"x\\y\nz")"#
+    assert code(.Hear("u", 1, .Reply(200, "{}", []))) == r#".Hear("u", 1, .Reply(200, "{}", []))"#
+}

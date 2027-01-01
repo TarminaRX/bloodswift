@@ -1,5 +1,74 @@
-/// Real requests through Swift to a server on this machine, with no window.
+/// The app's own logic with the testing kit, then real requests through Swift to a server on this
+/// machine, with no window.
 namespace web
+
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start("/cache"), update) }
+
+test "what's on screen is what gets sent, and the reply is shown" {
+    let ui = app()
+    ui.type("Address", "https://a.test/")
+    ui.type("Body", "{}")
+    ui.click("Send")
+    assert ui.sees("Sending…")
+    let sent = ui.requests()[0].clone()
+    assert sent.method == "POST" && sent.url == "https://a.test/" && sent.body == "{}" && sent.headers.len() == 1
+    ui.reply("a.test", "made", 201, [swiftui.Header { name: "Content-Type", value: "text/plain" }])
+    assert ui.sees("HTTP 201, text/plain, 4 bytes") && ui.sees("made")
+}
+
+test "a GET goes without the body on screen" {
+    let ui = app()
+    ui.pick("Method", "GET")
+    assert !ui.enabled("Body")
+    ui.click("Send")
+    let sent = ui.requests()[0].clone()
+    assert sent.method == "GET" && sent.body.is_empty() && sent.headers.is_empty()
+    ui.fail("", "offline")
+    assert ui.sees("Failed: offline")
+}
+
+test "only a picture that arrived is shown, each in its own file" {
+    let ui = app()
+    ui.click("Download")
+    assert ui.requests()[0].save_to == "/cache/picture-1" && !ui.has("Picture")
+    ui.reply("png", "")
+    assert ui.has("Picture") && ui.state.picture == "/cache/picture-1"
+    ui.click("Download")
+    ui.reply("png", "gone", 404)
+    assert ui.state.picture == "/cache/picture-1" && ui.sees("HTTP 404, no type")
+}
+
+test "an older request can't overwrite a newer one" {
+    let ui = app()
+    ui.type("Address", "https://slow.test/")
+    ui.click("Send")
+    ui.click("Download")
+    ui.type("Address", "https://fast.test/")
+    ui.click("Send")
+    ui.click("Download")
+    assert ui.waiting() == ["https://fast.test/", "https://httpbin.org/image/png"]
+    ui.reply("fast", "new")
+    ui.reply("png", "")
+    assert ui.sees("new") && ui.state.picture == "/cache/picture-2"
+}
+
+// The tests above all passed while a slow reply could still land on top of a newer request.
+test "in no order of clicks and replies does an old answer show" {
+    app().prove(
+        [swiftui.testing.rule("a reply on screen answers what is being asked", { ui =>
+            ui.state.text.is_empty() || !ui.waiting().contains(ui.state.url)
+        })],
+        { s, ids => "${ids.place(s.send)} ${ids.place(s.download)} ${s.method} ${s.url} ${s.text} ${s.status}" },
+        // Downloads are numbered for ever, so this looks a few steps deep rather than everywhere.
+        .{ depth: .Some(5), words: [], bodies: ["x"] },
+    )
+}
+
+test "random users never leave two of anything in flight" {
+    app().fuzz([swiftui.testing.rule("at most a send and a download in flight", { ui => ui.waiting().len() <= 2 })])
+}
 
 /// What the server received: the head, then the body.
 struct Seen { head: str, body: Vec<u8> }
@@ -162,11 +231,4 @@ test "a request can time out, or be cancelled while the server thinks" {
         let played = play(start(move "/nowhere"), move cmds, 5000)
         assert played.left == 0 && played.state.url == "later" && played.state.status == ""
     }
-}
-
-test "a GET goes without the body on screen" {
-    let s = start(move "")
-    assert request(s).method == "POST" && !request(s).body.is_empty() && request(s).headers.len() == 1
-    s.method = 0
-    assert request(s).method == "GET" && request(s).body.is_empty() && request(s).headers.is_empty()
 }
