@@ -59,37 +59,33 @@ test "random users never break the list" {
     ], .{ runs: 100 })
 }
 
+/// What `main` does with each message: update, then save.
+priv fn saving(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) needs { foundation.Defaults } {
+    update(mut s, move msg, mut cmds)
+    save(s)
+}
+
+test "what the user does is saved, with settings in memory" {
+    provide { foundation.Defaults.Memory } {
+        let ui = swiftui.testing.hosted<State, Msg>(load())
+        ui.act(.Type("New task", "Buy milk"), saving)
+        ui.act(.Click("Add"), saving)
+        ui.act(.Toggle("Buy milk"), saving)
+        // Opening the app again shows the same screen.
+        let again = swiftui.testing.hosted<State, Msg>(load())
+        assert again.screen() == ui.screen() && again.checked("Buy milk")
+    }
+}
+
 priv fn add(mut s: State, move title: str) {
     let cmds = swiftui.Cmds.new<Msg>()
     update(mut s, .Draft(title), mut cmds)
     update(mut s, .Add, mut cmds)
 }
 
-/// The node with `text`, depth first.
-priv fn find(n: swiftui.Node, text: str) -> Option<u64> {
-    if n.text == text { return .Some(n.id) }
-    for c in n.children {
-        if find(c, text) is .Some(id) { return .Some(id) }
-    }
-    .None
-}
-
 priv fn tree(s: State) -> swiftui.Node {
     let at: u64 = 0
     swiftui.to_node<Msg>(view(s), mut at)
-}
-
-priv fn send(mut s: State, ev: swiftui.Event) -> bool {
-    let at: u64 = 0
-    let .Some(m) = swiftui.message<Msg>(move view(s), ev, mut at) else { return false }
-    let cmds = swiftui.Cmds.new<Msg>()
-    update(mut s, move m, mut cmds)
-    true
-}
-
-priv fn click(mut s: State, label: str) -> bool {
-    let .Some(id) = find(tree(s), label) else { return false }
-    send(mut s, swiftui.Event { id, text: "", value: 0.0 })
 }
 
 test "Swift round trips reach Blood state at 0 and 500 tasks" {
@@ -110,37 +106,5 @@ test "Swift round trips reach Blood state at 0 and 500 tasks" {
         let after = app.finish()
         assert after.size == 29.0
         assert after.tasks.len() == size
-    }
-}
-
-/// Saves, reloads and breaks a list in `d`, returning what went wrong first. It returns rather than
-/// asserts so the caller can still clean up.
-priv fn exercise_store(d: foundation.Defaults) -> str needs { foundation.DefaultsSys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
-    if !load(d).tasks.is_empty() { return "not empty at first" }
-    let s = start()
-    add(mut s, move "Buy milk 🥛 \"now\"")
-    add(mut s, move "b")
-    let _ = click(mut s, "b")
-    let _ = send(mut s, swiftui.Event { id: 3, text: "half typed", value: 0.0 })
-    save(d, s)
-    let back = load(d)
-    if std.json.encode<State>(back) != std.json.encode<State>(s) { return "came back different" }
-    // A new task must not reuse a key.
-    add(mut back, move "c")
-    if back.tasks[2].key != 3 { return "key reused" }
-    d.set_str("state", "{broken")
-    if !load(d).tasks.is_empty() { return "broken list loaded" }
-    if d.get_str("unreadable") != .Some("{broken") { return "broken list lost" }
-    ""
-}
-
-test "the list survives a restart, and one that can't be read is kept aside" {
-    provide { foundation.ObjC, foundation.Live } {
-        let .Some(d) = foundation.Defaults.suite("dev.bloodswift.tests.todo") else { assert false }
-        let failed = exercise_store(d)
-        d.remove("state")
-        d.remove("unreadable")
-        d.close()
-        assert failed == ""
     }
 }

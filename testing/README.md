@@ -71,13 +71,14 @@ When `update` needs services, no struct can keep it, so hand it over with each a
 stand-ins:
 
 ```blood
-provide { Shelf.Memory } { // your stand-in
-    let ui = swiftui.testing.hosted<State, Msg>(start())
-    ui.act(.Click("Save"), update)
+provide { foundation.Defaults.Memory } {
+    let ui = swiftui.testing.hosted<State, Msg>(load())
+    ui.act(.Type("New task", "Buy milk"), saving) // `saving` updates, then saves
 }
 ```
 
-`launch_with` and `fuzz_with` take it the same way.
+`launch_with` and `fuzz_with` take it the same way. A rule can't use a service; check what a stand-in
+holds with an ordinary `assert`.
 
 ## Random users
 

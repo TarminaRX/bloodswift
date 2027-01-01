@@ -1,0 +1,130 @@
+/// The Dock icon: bringing the app forward, and its badge.
+namespace appkit
+
+priv const REGULAR: i64 = 0
+priv const ACCESSORY: i64 = 1
+priv const PROHIBITED: i64 = 2
+priv const ALL_EVENTS: u64 = 0xffff_ffff_ffff_ffff
+priv const DEFAULT_MODE: str = "kCFRunLoopDefaultMode"
+
+/// `Dock.Live` moves the real Dock; in tests, [[Dock.Memory]] only remembers.
+pub service Dock {
+    /// Asks to come to the front; macOS may decline while the user is working in another app.
+    /// A command-line program also gets a Dock icon. An app with its own event loop keeps the
+    /// kind it chose, so a menu bar app gets none.
+    fn activate();
+    /// Puts `text` on the Dock icon; `""` removes it. It only shows once the app has a Dock
+    /// icon, which a command-line program gets from `activate`.
+    fn set_badge(text: str);
+    fn badge() -> str;
+}
+
+pub layer Dock.Live: Dock needs { Sys, Libc, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn activate() { if on_main("Dock.activate") { live_activate() } }
+    fn set_badge(text: str) { if on_main("Dock.set_badge") { live_set_badge(text) } }
+    fn badge() -> str {
+        if !on_main("Dock.badge") { return "" }
+        live_badge()
+    }
+}
+
+/// What [[Dock.Memory]] counts. Call it as `appkit.Dock.Memory.activations()`.
+pub service DockLog {
+    fn activations() -> u64;
+}
+
+priv struct Icon { badge: str = "", activations: u64 = 0 }
+
+pub layer Dock.Memory: Dock, DockLog {
+    let icon: std.sync.Shared<std.sync.Mutex<Icon>> = new_icon()
+    fn activate() { count_activation(icon) }
+    fn set_badge(text: str) { keep_badge(icon, text) }
+    fn badge() -> str { kept_badge(icon) }
+    fn activations() -> u64 { activation_count(icon) }
+}
+
+/// How often the app asked to come forward.
+pub fn Dock.Memory.activations() -> u64 needs { DockLog } { DockLog.activations() }
+
+priv fn new_icon() -> std.sync.Shared<std.sync.Mutex<Icon>> {
+    std.sync.Shared.new_mutex<Icon>(Icon {})
+}
+
+priv fn count_activation(icon: std.sync.Shared<std.sync.Mutex<Icon>>) {
+    std.sync.Shared.with_mutex(icon) { mut i => i.activations += 1 }
+}
+
+priv fn keep_badge(icon: std.sync.Shared<std.sync.Mutex<Icon>>, text: str) {
+    std.sync.Shared.with_mutex(icon) { mut i => i.badge = text.clone() }
+}
+
+priv fn kept_badge(icon: std.sync.Shared<std.sync.Mutex<Icon>>) -> str {
+    std.sync.Shared.with_mutex(icon) { i => i.badge.clone() }
+}
+
+priv fn activation_count(icon: std.sync.Shared<std.sync.Mutex<Icon>>) -> u64 {
+    std.sync.Shared.with_mutex(icon) { i => i.activations }
+}
+
+priv fn live_activate() needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = app()
+        defer objc.end_autoreleased(move shared)
+        if !Sys.is_running(shared) { let _ = Sys.set_policy(shared, REGULAR) }
+        finish_launching(shared)
+        Sys.activate(shared)
+        settle(shared)
+    }
+}
+
+/// A plain command-line program may not show windows until it says it has some.
+priv fn allow_windows(shared: objc.Id<objc.AnyObj>) needs { Sys, objc.AutoreleasePool } {
+    if Sys.policy(shared) == PROHIBITED { let _ = Sys.set_policy(shared, ACCESSORY) }
+    finish_launching(shared)
+}
+
+/// Without this, a program that never runs an app event loop has windows that accessibility
+/// tools such as VoiceOver cannot see. A SwiftUI app has already done it.
+priv fn finish_launching(shared: objc.Id<objc.AnyObj>) needs { Sys, objc.AutoreleasePool } {
+    let current = Sys.current_app(Sys.running_class())
+    defer objc.end_autoreleased(move current)
+    if !Sys.is_launched(current) { Sys.finish_launching(shared) }
+}
+
+/// Without an app event loop, a closed dialog stays on screen and the Dock hears nothing, so
+/// handle events for a moment. A SwiftUI app has its own loop.
+priv fn settle(shared: objc.Id<objc.AnyObj>) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if Sys.is_running(shared) { return }
+    let until = Sys.date_after(Sys.date_class(), 0.25)
+    defer objc.end_autoreleased(move until)
+    with_ns(DEFAULT_MODE) { mode =>
+        while true {
+            let .Some(event) = Sys.next_event(shared, ALL_EVENTS, until, mode, true) else { break }
+            defer objc.end_autoreleased(move event)
+            Sys.send_event(shared, event)
+        }
+    }
+}
+
+priv fn live_set_badge(text: str) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let shared = app()
+        defer objc.end_autoreleased(move shared)
+        let tile = Sys.dock_tile(shared)
+        defer objc.end_autoreleased(move tile)
+        with_ns(text) { s => Sys.set_badge(tile, s) }
+        settle(shared)
+    }
+}
+
+priv fn live_badge() -> str needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let shared = app()
+        defer objc.end_autoreleased(move shared)
+        let tile = Sys.dock_tile(shared)
+        defer objc.end_autoreleased(move tile)
+        let .Some(label) = Sys.badge(tile) else { return "" }
+        defer objc.end_autoreleased(move label)
+        foundation.from_ns(label)
+    }
+}

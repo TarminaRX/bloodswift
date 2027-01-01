@@ -68,8 +68,8 @@ pub fn open<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Porta
 ///
 /// ```blood
 /// provide { foundation.Defaults.Memory } {
-///     let ui = swiftui.testing.hosted<State, Msg>(start())
-///     ui.act(.Click("Save"), update)
+///     let ui = swiftui.testing.hosted<State, Msg>(load())
+///     ui.act(.Click("Add"), saving)
 /// }
 /// ```
 pub fn hosted<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(

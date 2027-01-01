@@ -1,43 +1,43 @@
-/// A SwiftUI app that opens AppKit dialogs. `update` says what it needs, and `main` provides it.
-/// While a dialog is open, timers and replies wait their turn.
+/// A SwiftUI app that opens AppKit's dialogs. `update` names the services it uses, `main` provides
+/// the real ones, and `main_tests.blood` stand-ins. While a dialog is open, timers and replies wait
+/// their turn.
 namespace dialog
 
 pub struct State { answer: str }
 
 @derive(swiftui.Message)
-pub enum Msg { Ask, Open }
+pub enum Msg { Ask, Name, Choose, Save, Copy }
 
-priv fn ask() -> str needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread } {
-    match appkit.alert(title: "Do you like Blood?", buttons: ["Yes", "No"])? {
+priv fn ask() -> str needs { appkit.Dialogs } {
+    match appkit.Dialogs.alert(title: "Do you like Blood?", buttons: ["Yes", "No"]) {
         .Some(0) => "Yes"
         .Some(_) => "No"
         .None => "No answer"
     }
 }
 
-priv fn choose() -> str needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread, appkit.BadExtension } {
-    match appkit.open_panel(multiple: true)? {
-        .Some(paths) => std.text.join(paths, "\n")
-        .None => "Cancelled"
-    }
+priv fn choose() -> str needs { appkit.Dialogs } {
+    let .Some(paths) = appkit.Dialogs.choose_files(multiple: true) else { return "Cancelled" }
+    std.text.join(paths, "\n")
 }
 
-pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } {
-    s.answer = try {
-        match msg {
-            .Ask => ask()?
-            .Open => choose()?
+pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) needs { appkit.Dialogs, appkit.Clipboard } {
+    match msg {
+        .Ask => s.answer = ask()
+        .Name => s.answer = appkit.Dialogs.ask_text(title: "What's your name?") ?? "Cancelled"
+        .Choose => s.answer = choose()
+        .Save => s.answer = appkit.Dialogs.choose_save_path(name: "answer.txt", extensions: ["txt"]) ?? "Cancelled"
+        .Copy => {
+            let _ = appkit.Clipboard.set_text(s.answer)
         }
-    } catch {
-        objc.OffMainThread {} => "Not on the main thread"
-        appkit.BadExtension { extension } => "Not an extension: $extension"
     }
 }
 
 pub fn view(s: State) -> swiftui.View<Msg> {
     .Column([
-        .Row([.Button("Ask a question", .Ask), .Button("Choose files", .Open)]),
+        .Row([.Button("Ask a question", .Ask), .Button("Ask your name", .Name), .Button("Choose files", .Choose), .Button("Save as", .Save)]),
         .Styled(.Text(s.answer.clone()), [.Foreground(.Secondary)]),
+        .Button("Copy", .Copy),
     ])
 }
 

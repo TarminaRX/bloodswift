@@ -14,18 +14,60 @@ Blood is pre-alpha, and so is this.
 | Package | What it does | iPhone |
 |---|---|---|
 | [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
-| [`swiftui/testing/`](swiftui/testing) | Tests with no window: act as a user, random users, model checking | tests only |
-| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
-| [`security/`](security) | Keychain passwords, secure random bytes | not yet |
+| [`testing/`](testing) | `swiftui.testing`: tests with no window, random users, model checking | tests only |
+| [`foundation/`](foundation) | Saved settings, system info, bundle, locale, dates, standard folders | yes |
+| [`security/`](security) | Keychain passwords and tokens | yes |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
 
 ## Try it
 
-Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
+Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25. From a clone of this repo:
+
+```sh
+tools/install.sh               # links `bloodswift` into ~/.local/bin
+bloodswift new hello && cd hello
+bloodswift run                 # builds and opens the Mac app
+```
+
+| Command | What you get |
+|---|---|
+| `bloodswift new NAME` | A new app in its own folder. `"My Notes"` works too |
+| `bloodswift run` | The app, open on your Mac. What it prints stays in the terminal |
+| `bloodswift test` | Your tests, without a window |
+| `bloodswift build` | `build/Hello.app`, with its name and icon, signed for this Mac only |
+| `bloodswift iphone` | The app on your iPhone ([more](#on-an-iphone)) |
+
+A project holds your files and a few Blood needs:
+
+| File | What it is |
+|---|---|
+| `main.blood`, `main_tests.blood` | The app and its tests |
+| `app.toml` | Name, id, version, icon, and the oldest macOS and iOS it runs on |
+| `icon.svg` | Square art, SVG or PNG. Each platform rounds it its own way |
+| `package.blood`, `workspace.blood`, `package.lock` | Blood's own: packages used, and the Blood version |
+
+Each command copies the library from your clone into the project's `.bloodswift/` folder, which git
+ignores. So `git pull` in the clone updates every project, and `blood test` and `blood check hello` work
+in a project as usual. Blood only accepts packages inside the project, and a fetched one would arrive
+without its compiled Swift half, hence the copy. Keep the clone where it is, or run `tools/install.sh`
+again after moving it.
+
+To save settings or read the system, add the `foundation` package in `package.blood`:
+
+```blood
+deps: [
+    Dep { name: "swiftui", allow_ffi: true }
+    Dep { name: "foundation", allow_ffi: true }
+    Dep { name: "objc", source: .Blood, allow_ffi: true }
+]
+```
+
+### The examples
 
 ```sh
 ./build.sh                  # builds everything; run it before `blood test`
 examples/gallery/gallery    # every view and style
+ROWS=10000 examples/rows/rows  # a long list (TICK=1 changes it by itself)
 examples/clock/clock        # a timer, background work and a web request
 examples/web/web            # any web request, and pictures
 examples/live/live          # download progress, a live event stream, a WebSocket
@@ -66,8 +108,9 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 }
 ```
 
-Blood sends the view to Swift as JSON, and Swift draws it with real SwiftUI views. A click goes back to
-Blood, which finds its message and runs `update`. Swift keeps no app state.
+Blood sends the view to Swift as JSON, and after that only what changed. Swift draws it with real
+SwiftUI views and builds only the rows of a list that are in sight. A click goes back to Blood, which
+finds its message and runs `update`. Swift keeps no app state.
 
 Web requests can use any method, headers and raw bytes, or save straight to a file:
 
@@ -89,29 +132,76 @@ let _ = cmds.send(s.socket, "hello")
 
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
+## Reaching the outside
+
+Each thing an app can use is one service. A function names what it uses, and `provide` chooses the real
+thing or a stand-in:
+
+```blood
+fn remember(s: State) needs { foundation.Defaults } {
+    foundation.Defaults.save<State>("state", s)
+}
+
+test "the list survives a restart" {
+    provide { foundation.Defaults.Memory } { .. } // no settings are touched
+}
+```
+
+| Service | Stand-in for tests |
+|---|---|
+| `foundation.Defaults`: saved settings, with `save` and `load` for whole values | `.Memory` |
+| `foundation.System`, `.Bundle`, `.Locale`, `.Dates`, `.Folders` | `.Stub` |
+| `security.Keychain`: passwords and tokens | `.Memory` |
+| `appkit.Dialogs`: alerts, questions, file panels | `.Stub([.Click("Yes")])`, answers in advance |
+| `appkit.Clipboard`, `.Workspace`, `.Dock` | `.Memory` |
+| `appkit.Screens`, `.Appearance` | `.Fixed` |
+
+`provide { swiftui.Live, foundation.Live, security.Live, appkit.Live }` gives the real ones, or any of them. Random bytes and the host
+name come from Blood's own `std.sys.Random` and `std.sys.Env`.
+
 ## On an iPhone
 
-`ios/build.sh` builds the to-do app, then signs, installs and opens it; `ios/build.sh live` does the same
-for the live example. It needs iOS 17 or later, and an
-Apple ID with an "Apple Development" certificate in Xcode > Settings > Accounts. With a free account the
-app stops opening after 7 days; run the script again to renew it.
+Plug in an unlocked iPhone with iOS 17 or later, and in your app's folder:
+
+```sh
+bloodswift iphone              # builds, signs, installs and opens it
+```
+
+You need an Apple ID in Xcode > Settings > Accounts, with an "Apple Development" certificate. The first
+time, also trust yourself on the phone: Settings > General > VPN & Device Management.
+
+A free account works, within Apple's limits: an app stops opening after 7 days (run the command again),
+only three can be on the phone, and you can make only a few new ids a week. `BUNDLE_ID=<id> bloodswift
+iphone` reuses one, replacing that app. `DEVICE=<udid>` and `TEAM_ID=<id>` pick a phone and a team.
+
+`ios/build.sh` does the same for an example: the to-do app, or `ios/build.sh live`.
+
+Some things differ there:
+
+- `std.sys.Env.hostname` says `localhost`.
+- `foundation.Folders` are the app's own, and their paths change with each install.
+- A keychain item belongs to the app alone, can't be read while the phone is locked, and stays when the
+  app is deleted.
+- `foundation.Defaults.Suite` with the app's own bundle id means the app's own settings, and sharing a
+  suite between apps needs an app group.
 
 Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
 phones. If a new Blood version needs more, the app will link and then fail to open.
 
 ## Known limits
 
-- **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
-  rows on an M5, before SwiftUI draws.
+- **Blood still builds and compares the whole view** on every change. With 10,000 rows that is about
+  5 ms on an M5, and SwiftUI takes about as long again.
+- **A list takes all the width on offer**, and its rows sit at its leading edge, or where `.Align` says.
+- **Only lists are lazy.** 10,000 children in a `.Column` or `.Form` are all built.
 - **Request headers** are plain ASCII.
 - **A WebSocket reconnects only with `reconnect: true`**, and starts afresh: sign in again on `.Opened`.
   Messages on their way when it drops can be lost. A server that stops answering is noticed within 40
   seconds.
-- **A busy stream redraws the screen for every part.** Wikipedia's live edits take about 15% of one M5
-  core.
+- **A busy stream redraws at most 60 times a second.** Wikipedia's live edits still take 13 to 18% of
+  one M5 core.
 - **A reply not saved to a file is held in memory**, whatever its size.
 - **Cancelling background work** hides its result but doesn't stop it.
-- **Each app exports one callback**, because Blood can't export generic functions.
 - **The keychain ties an item to the program that saved it.** Rebuilding an unsigned program can make
   macOS ask before it reads the item again.
 - **A bare `blood check` or `blood lint` fails** on Blood's own `objc` package. Name the folders instead:

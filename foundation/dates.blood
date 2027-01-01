@@ -1,0 +1,57 @@
+/// Dates and times written the way the user's region writes them. For storage or exchange use
+/// `std.time.format_rfc3339` instead.
+namespace foundation
+
+/// How much to spell out. `Omit` leaves that part out.
+@derive(Copy, Eq, Show)
+pub enum DateStyle { Omit, Short, Medium, Long, Full }
+
+pub service Dates {
+    /// `unix_secs` in the user's locale and time zone, such as `July 14, 2026 at 3:07 PM`.
+    fn format(unix_secs: i64, date: DateStyle, time: DateStyle) -> str;
+}
+
+pub layer Dates.Live: Dates needs { DateSys, StringSys, objc.AutoreleasePool } {
+    fn format(unix_secs: i64, date: DateStyle, time: DateStyle) -> str { localized(unix_secs, date, time) }
+}
+
+/// Writes `2001-01-01 12:00`, in UTC, whichever styles other than `Omit` are asked for, so that a test
+/// reads the same everywhere. A time more than about 250 years from 1970 gives `""`.
+pub layer Dates.Stub: Dates {
+    fn format(unix_secs: i64, date: DateStyle, time: DateStyle) -> str { plain(unix_secs, date, time) ?? "" }
+}
+
+priv fn plain(unix_secs: i64, date: DateStyle, time: DateStyle) -> str fails { std.Malformed, std.Overflow } {
+    // `std.time.seconds` would overflow far outside what a `Timestamp` holds.
+    if unix_secs > 8000000000 || unix_secs < -8000000000 { return "" }
+    let epoch = std.time.parse_rfc3339("1970-01-01T00:00:00Z")?
+    let text = std.time.format_rfc3339(std.time.add(epoch, std.time.seconds(unix_secs))?)
+    let parts: Vec<str> = []
+    if date != .Omit { parts.push(text[0..10].clone()) }
+    if time != .Omit { parts.push(text[11..16].clone()) }
+    std.text.join(parts, " ")
+}
+
+@derive(Copy)
+priv struct NsDate {}
+
+priv extern service DateSys {
+    @objc_class("NSDate") priv fn cls() -> objc.ObjcClass
+    @objc("dateWithTimeIntervalSince1970:") priv fn since_1970(c: objc.ObjcClass, secs: f64) -> objc.Id<NsDate>
+    @objc_class("NSDateFormatter") priv fn formatter() -> objc.ObjcClass
+    @objc("localizedStringFromDate:dateStyle:timeStyle:") priv fn localized(c: objc.ObjcClass, date: objc.Id<NsDate>, date_style: u64, time_style: u64) -> objc.Id<objc.NsString>
+}
+
+priv fn style_code(s: DateStyle) -> u64 {
+    match s { .Omit => 0, .Short => 1, .Medium => 2, .Long => 3, .Full => 4 }
+}
+
+priv fn localized(unix_secs: i64, date: DateStyle, time: DateStyle) -> str needs { DateSys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let when = DateSys.since_1970(DateSys.cls(), unix_secs.to_f64())
+        defer objc.end_autoreleased(move when)
+        let text = DateSys.localized(DateSys.formatter(), when, style_code(date), style_code(time))
+        defer objc.end_autoreleased(move text)
+        from_ns(text)
+    }
+}

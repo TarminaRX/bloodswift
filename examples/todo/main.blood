@@ -58,16 +58,13 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 }
 
 pub fn main() {
-    provide { swiftui.Live, foundation.Live } {
-        let store = open_store()
-        let app = swiftui.App.new<State, Msg>(load(store))
-        store.close()
+    // A plain Mac program has no bundle id of its own, so its settings are kept under this name.
+    provide { swiftui.Live, foundation.Live, foundation.Defaults.Suite(foundation.suite("dev.bloodswift.todo")) } {
+        let app = swiftui.App.new<State, Msg>(load())
         app.run("Todo", move swiftui.Sys.turns() { op, arg =>
             app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c =>
                 update(mut s, move m, mut c)
-                let store = open_store()
-                defer store.close()
-                save(store, s)
+                save(s)
             })
         })
     }

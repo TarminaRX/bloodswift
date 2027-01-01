@@ -1,0 +1,45 @@
+/// The app's dialogs, tested without showing one: the test says what the user does, and reads back
+/// what was asked.
+namespace dialog
+
+/// What the app shows after `msg`, starting from `answer`.
+priv fn after(move msg: Msg, move answer: str = "") -> str needs { appkit.Dialogs, appkit.Clipboard } {
+    let s = State { answer }
+    let cmds = swiftui.Cmds.new<Msg>()
+    update(mut s, move msg, mut cmds)
+    s.answer
+}
+
+test "asking shows what the user clicked" {
+    provide { appkit.Dialogs.Stub([.Click("No"), .Click("Yes")]), appkit.Clipboard.Memory } {
+        assert after(.Ask) == "No"
+        assert after(.Ask) == "Yes"
+        assert appkit.Dialogs.Stub.asked() == ["alert: Do you like Blood?", "alert: Do you like Blood?"]
+    }
+}
+
+test "a typed name and chosen files are shown" {
+    provide { appkit.Dialogs.Stub([.Type("Ada"), .Pick(["/tmp/a.txt", "/tmp/b.txt"]), .SaveAs("/tmp/c.txt")]), appkit.Clipboard.Memory } {
+        assert after(.Name) == "Ada"
+        assert after(.Choose) == "/tmp/a.txt\n/tmp/b.txt"
+        assert after(.Save) == "/tmp/c.txt"
+        assert appkit.Dialogs.Stub.asked() == ["ask_text: What's your name?", "choose_files", "choose_save_path: answer.txt"]
+    }
+}
+
+test "cancelling is said so" {
+    provide { appkit.Dialogs.Stub([.Cancel, .Cancel, .Cancel, .Cancel]), appkit.Clipboard.Memory } {
+        assert after(.Ask) == "No answer"
+        assert after(.Name) == "Cancelled"
+        assert after(.Choose) == "Cancelled"
+        assert after(.Save) == "Cancelled"
+    }
+}
+
+test "copying puts the answer on the clipboard and asks nothing" {
+    provide { appkit.Dialogs.Stub([]), appkit.Clipboard.Memory } {
+        assert after(.Copy, "Ada") == "Ada"
+        assert (appkit.Clipboard.text() ?? "") == "Ada"
+        assert appkit.Dialogs.Stub.asked().is_empty()
+    }
+}

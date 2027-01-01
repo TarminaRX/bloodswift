@@ -1,0 +1,10 @@
+/// A long list that changes, to see what an update costs: `ROWS=10000 TICK=1 rows`.
+Package {
+    name: "rows"
+    entry: "rows.main"
+    deps: [
+        Dep { name: "swiftui", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

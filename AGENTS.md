@@ -37,14 +37,22 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/app.blood` | `run`, `App`, and the turns Swift asks for |
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
 | `swiftui/view.blood`, `node.blood`, `style.blood` | The view tree, its JSON, styles |
-| `swiftui/testing/` | The test kit. `screen.blood` alone knows node kinds; teach it new controls |
-| `swiftui/swift/` | The renderer: `App` (turns, store), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
+| `swiftui/diff.blood` | What to send Swift: the changes since the last tree |
+| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
+| `testing/` | The test kit, `swiftui.testing`. `screen.blood` alone knows node kinds; teach it new controls |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
-| `ios/` | The iPhone build |
+| `tools/` | The `bloodswift` command for apps outside this repo, and `new`'s template |
+| `ios/` | The Xcode project the iPhone build copies, and `build.sh` for the examples |
 
 `to_node` and `message` must walk the tree in the same order; a property test checks it. Swift finds a
-control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws.
+control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws. Before
+sending an event, take the node from `store.now.at(path)`: it draws what is pending, and only `at` gives
+a current `id`.
+
+Comparing and patching take a `Node` whole, so a new field needs `Eq` and nothing else. Two property
+tests in `diff_tests.blood` hold Swift's tree to the view: one in Blood alone, which shrinks, and one
+through the real `Store`.
 
 ## Commands
 
@@ -64,10 +72,18 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - A closure that captures can't be stored. `fn(T) -> R` values can, and `{ move t => .Draft(t) }` is one.
   `std.hot` boxes refuse even those.
 - Services reach a closure from where it is written, so an `update` with services is passed as a closure.
+- The `move` block behind `app.run` or `swiftui.bench` can't capture a layer that holds a `str` or a
+  `Shared`: the build fails with "invalid BIR", though `check` and `test` pass. A layer holds a number
+  instead (`foundation.suite`, the `std.hot` handle in `Defaults.Memory`), and `Stub`s stay out of it.
+- A closure can't call a closure parameter from inside a second closure; pass the parameter on whole.
 - A generic value returned from a borrow counts as borrowing it. Consume with `move`, or say `from {}`.
 - Two test files in one package share a namespace: helper names must differ.
 - Nothing fallible (`?`) may run while a forked task is open.
+- A struct passed by value to Objective-C arrives garbled (`CGSize{260, 24}` as 260 x 0). Returned structs
+  are fine.
 - zsh doesn't split `$list`; pass folders as an array.
+- A Mac app takes a bare argument for a file to open, and then shows no window.
+- SwiftUI skips a view that is `Equatable` and unchanged. `.equatable()` on top breaks `Spacer` inside.
 
 ## Testing
 
