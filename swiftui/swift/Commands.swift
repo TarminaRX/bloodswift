@@ -59,7 +59,9 @@ final class Commands {
             switch r.kind {
             case "after":
                 tasks[r.id] = Task {
-                    try? await Task.sleep(for: .milliseconds(r.ms))
+                    // By default the system delays long timers to save power: of 195 timers set 100 ms
+                    // apart in an idle program, 39 came after the next one. `settle` is too busy to show it.
+                    try? await Task.sleep(for: .milliseconds(r.ms), tolerance: .zero)
                     if !Task.isCancelled { finish(Delivery(id: r.id)) }
                 }
             case "fetch":

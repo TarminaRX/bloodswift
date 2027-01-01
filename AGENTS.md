@@ -67,6 +67,8 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - A generic value returned from a borrow counts as borrowing it. Consume with `move`, or say `from {}`.
 - Two test files in one package share a namespace: helper names must differ.
 - Nothing fallible (`?`) may run while a forked task is open.
+- A struct passed by value to Objective-C arrives garbled (`CGSize{260, 24}` as 260 x 0). Returned structs
+  are fine.
 - zsh doesn't split `$list`; pass folders as an array.
 
 ## Testing
