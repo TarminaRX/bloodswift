@@ -1,0 +1,292 @@
+namespace swiftui
+
+/// The wire as Swift reads it.
+@derive(std.Json)
+priv struct Wire { rev: u64, count: u64, root: Option<Node> = .None, patch: Option<Change> = .None }
+
+@derive(std.Json)
+priv struct Change { i: u64, set: Option<Node> = .None, was: Option<u64> = .None, kids: Vec<Part> = [], sub: Vec<Change> = [] }
+
+@derive(std.Json)
+priv struct Part { from: u64 = 0, count: u64 = 0, node: Option<Node> = .None }
+
+@derive(Message)
+priv enum Did { Step, Wrote(str), Chose(u64), Opened(Option<u64>) }
+
+priv fn wrote(move t: str) -> Did { .Wrote(t) }
+priv fn chose(i: u64) -> Did { .Chose(i) }
+priv fn opened(move i: Option<u64>) -> Did { .Opened(i) }
+
+/// A screen to change at random, which [[render]] turns into a view.
+priv struct Spec { kind: u64, key: u64, label: u64, style: u64, kids: Vec<Spec> }
+
+/// Keys are drawn from few enough that lists often hold the same one twice.
+priv fn any_spec(mut t: std.Tape, depth: u64) -> Spec {
+    let kind = t.pick(if depth == 0 { 5 } else { 12 })
+    let s = Spec { kind, key: t.pick(12), label: t.pick(3), style: t.pick(6), kids: [] }
+    if kind >= 5 {
+        for _ in 0..t.pick(5) { s.kids.push(any_spec(mut t, depth - 1)) }
+    }
+    s
+}
+
+priv fn styled(move v: View<Did>, style: u64) -> View<Did> {
+    if style == 1 { return .Styled(move v, [.Padding(1.0)]) }
+    if style == 2 { return .Styled(move v, [.Padding(2.0), .Label("x")]) }
+    move v
+}
+
+priv fn all(kids: Vec<Spec>) -> Vec<View<Did>> {
+    let out: Vec<View<Did>> = []
+    for i in 0..kids.len() { out.push(render(kids[i])) }
+    out
+}
+
+priv fn render(s: Spec) -> View<Did> {
+    let text = "${s.label}"
+    let v: View<Did> = match s.kind {
+        0 => .Text(text)
+        1 => .Button(text, .Step)
+        2 => .Field("say", text, wrote)
+        3 => .Progress(if s.label == 0 { .None } else { .Some(s.label.to_f64() / 4.0) })
+        4 => .Spacer
+        5 => .Row(all(s.kids))
+        6 => .Column(all(s.kids))
+        7 => {
+            let items: Vec<Item<Did>> = []
+            for i in 0..s.kids.len() { items.push(Item { key: s.kids[i].key, view: render(s.kids[i]) }) }
+            .List(move items)
+        }
+        8 => .Section(text, all(s.kids))
+        9 => {
+            let tabs: Vec<Tab> = []
+            for _ in 0..s.label { tabs.push(.{ title: "tab" }) }
+            .Split(move tabs, .None, opened, .Column(all(s.kids)))
+        }
+        10 => .Picker(text, ["a", "b"], s.label % 2, chose)
+        _ => .Form(all(s.kids))
+    }
+    styled(move v, s.style)
+}
+
+/// One change, somewhere down the tree: what an app's `update` might do to its screen.
+priv fn change(mut t: std.Tape, mut s: Spec, depth: u64) {
+    let n = s.kids.len()
+    if n > 0 && depth > 0 && t.pick(3) > 0 { return change(mut t, mut s.kids[t.pick(n)], depth - 1) }
+    match t.pick(11) {
+        0 => s.label = t.pick(3)
+        1 => s.style = t.pick(6)
+        2 => s.key = t.pick(12)
+        3 => s.kind = t.pick(12)
+        4 => s.kids.insert(t.pick(n + 1), any_spec(mut t, 2)) catch { std.NotFound { .. } => () }
+        5 => if n > 0 {
+            let gone = t.pick(n)
+            let kept: Vec<Spec> = []
+            for i in 0..n {
+                if i != gone { kept.push(s.kids[i].clone()) }
+            }
+            s.kids = move kept
+        }
+        6 => if n > 1 { s.kids.swap(t.pick(n), t.pick(n)) }
+        7 => if n > 0 { s.kids.insert(0, s.kids[t.pick(n)].clone()) catch { std.NotFound { .. } => () } }
+        8 => s.kids.reverse()
+        9 => s = any_spec(mut t, depth)
+        _ => ()
+    }
+}
+
+/// What `Node.apply` in `Store.swift` does.
+priv fn apply(mut n: Node, c: Change) -> bool {
+    if c.set is .Some(_) {
+        let kids = std.mem.take(mut n.children)
+        if c.set is .Some(new) { n = new.clone() }
+        n.children = kids
+    }
+    if c.was is .Some(was) {
+        if was != n.children.len() { return false }
+        let kids: Vec<Node> = []
+        for i in 0..c.kids.len() {
+            if c.kids[i].node is .Some(new) {
+                kids.push(new.clone())
+                continue
+            }
+            let (from, count) = (c.kids[i].from, c.kids[i].count)
+            if from + count > n.children.len() { return false }
+            for j in from..from + count { kids.push(n.children[j].clone()) }
+        }
+        n.children = kids
+    }
+    for i in 0..c.sub.len() {
+        if c.sub[i].i >= n.children.len() || !apply(mut n.children[c.sub[i].i], c.sub[i]) { return false }
+    }
+    true
+}
+
+priv fn nodes(n: Node) -> u64 {
+    let total: u64 = 1
+    for i in 0..n.children.len() { total += nodes(n.children[i]) }
+    total
+}
+
+priv fn distinct(kids: Vec<Node>) -> bool {
+    for i in 0..kids.len() {
+        for j in i + 1..kids.len() {
+            if kids[i].key.is_some() && kids[i].key == kids[j].key { return false }
+        }
+    }
+    true
+}
+
+/// Whether Swift's tree `got` shows `want`. Ids aren't kept up to date, and of siblings with the same
+/// key only the first still has it.
+priv fn alike(mut got: Node, mut want: Node) -> bool {
+    if got.children.len() != want.children.len() || !distinct(got.children) { return false }
+    for i in 0..want.children.len() {
+        let first = true
+        for j in 0..i { first = first && want.children[j].key != want.children[i].key }
+        if first && got.children[i].key != want.children[i].key { return false }
+    }
+    let key = got.key
+    got.key = want.key
+    let same = same_fields(mut got, mut want)
+    got.key = key
+    if !same { return false }
+    for i in 0..want.children.len() {
+        if !alike(mut got.children[i], mut want.children[i]) { return false }
+    }
+    true
+}
+
+priv fn tree_of(s: Spec) -> (Node, u64) {
+    let at: u64 = 0
+    let n = to_node<Did>(render(s), mut at)
+    (move n, at)
+}
+
+/// Changes a screen again and again, keeping a tree up to date from what would be sent alone. Returns
+/// what went wrong first, and counts the kinds of change seen.
+priv fn follow(mut t: std.Tape, steps: u64, mut seen: Vec<u64>) -> str {
+    let spec = any_spec(mut t, 3)
+    let sent: Option<Node> = .None
+    let mirror = node(0, move "nothing yet")
+    let rev: u64 = 0
+    for step in 0..steps {
+        for _ in 0..1 + t.pick(3) { change(mut t, mut spec, 3) }
+        let (next, count) = tree_of(spec)
+        let (want, _) = tree_of(spec)
+        let bytes = frame(mut sent, move next, count, rev + 1, t.pick(20) == 0)
+        if bytes.len() == 0 {
+            seen[0] += 1
+        } else {
+            rev += 1
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            let wire = std.json.decode<Wire>(text) catch { std.json.Bad { .. } => return "step $step: unreadable: $text" }
+            if wire.rev != rev || wire.count != count { return "step $step: wrong rev or count" }
+            if wire.root is .Some(all) {
+                mirror = all.clone()
+            } else if wire.patch is .Some(patch) {
+                if !apply(mut mirror, patch) { return "step $step: doesn't fit: $text" }
+                if !patch.kids.is_empty() { seen[1] += 1 }
+                if !patch.sub.is_empty() { seen[2] += 1 }
+                if patch.set.is_some() { seen[3] += 1 }
+            }
+            if nodes(mirror) != count { return "step $step: lost count: $text" }
+        }
+        if !alike(mut mirror, mut want) { return "step $step: ${std.json.encode<Node>(mirror)} is not ${std.json.encode<Node>(want)}" }
+    }
+    ""
+}
+
+test "a patched tree shows the view, whatever changed" (seed: u64, mut t: std.Tape) {
+    let seen: Vec<u64> = [0, 0, 0, 0]
+    for _ in 0..40 { assert follow(mut t, 8, mut seen) == "" }
+}
+
+test "the random changes reach every kind of patch" {
+    let seen: Vec<u64> = [0, 0, 0, 0]
+    for seed in 0u64..60 {
+        let t = std.tape.fresh(seed)
+        assert follow(mut t, 10, mut seen) == ""
+    }
+    // Nothing sent, children rearranged, changes further down, and the root's own fields.
+    for i in 0..seen.len() { assert seen[i] > 5 }
+}
+
+priv fn rows(count: u64) -> Vec<Item<Did>> {
+    let out: Vec<Item<Did>> = []
+    for key in 0..count { out.push(Item { key, view: .Row([.Text("row $key"), .Button("x", .Step)]) }) }
+    out
+}
+
+/// The patch from `a` to `b`.
+priv fn between(a: View<Did>, b: View<Did>) -> str {
+    let sent: Option<Node> = .None
+    let at: u64 = 0
+    let _ = frame(mut sent, to_node<Did>(a, mut at), at, 1, false)
+    at = 0
+    let n = to_node<Did>(b, mut at)
+    let bytes = frame(mut sent, move n, at, 2, false)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "a row added at the top of a long list is one insert" {
+    let longer = rows(500)
+    longer.insert(0, Item { key: 900, view: .Text("new") }) catch { std.NotFound { .. } => () }
+    let patch = between(.Column([.List(rows(500))]), .Column([.List(move longer)]))
+    assert patch == r#"{"rev":2,"count":1503,"patch":{"i":0,"sub":[{"i":0,"was":500,"kids":[{"node":{"id":2,"key":900,"kind":"text","text":"new"}},{"from":0,"count":500}]}]}}"#
+}
+
+test "what appears above a list doesn't send the list again" {
+    let patch = between(.Column([.Text("a"), .List(rows(100))]), .Column([.Text("a"), .Divider, .List(rows(100))]))
+    assert patch.len() < 200 && patch.contains(r#"{"from":1,"count":1}"#)
+}
+
+priv fn twice() -> View<Did> { .List([Item { key: 7, view: .Text("a") }, Item { key: 7, view: .Text("b") }]) }
+
+test "nothing is sent when nothing changed" {
+    assert between(.List(rows(50)), .List(rows(50))) == ""
+    assert between(twice(), twice()) == ""
+}
+
+test "the same key twice keeps the first and numbers the rest apart" {
+    let sent: Option<Node> = .None
+    let at: u64 = 0
+    let items: Vec<Item<Did>> = []
+    for key in [7u64, 7, std.u64.MAX, 7] { items.push(Item { key, view: .Text("$key") }) }
+    let bytes = frame(mut sent, to_node<Did>(.List(move items), mut at), at, 1, false)
+    let wire = std.json.decode<Wire>(std.text.from_utf8_lossy(bytes.view_of())) catch { std.json.Bad { .. } => Wire { rev: 0, count: 0 } }
+    let .Some(root) = wire.root else { assert false }
+    assert distinct(root.children)
+    assert root.children[0].key == .Some(7) && root.children[2].key == .Some(std.u64.MAX)
+}
+
+priv struct Screen { tape: std.Tape, spec: Spec, presses: u64 }
+
+/// Node 1 changes with every press, so there is always something to send.
+priv fn shown(s: Screen) -> View<Did> { .Column([.Button("${s.presses}", .Step), render(s.spec)]) }
+
+priv fn press(mut s: Screen, move m: Did, mut _c: Cmds<Did>) {
+    if !(m is .Step) { return }
+    s.presses += 1
+    for _ in 0..1 + s.tape.pick(3) { change(mut s.tape, mut s.spec, 3) }
+}
+
+/// Runs the screen of `seed` through Swift's own store.
+priv fn in_swift(seed: u64, presses: u64, spoil: u64) -> u64 needs { Sys, objc.BlockSys, objc.BlockRuntime } {
+    let tape = std.tape.fresh(seed)
+    let spec = any_spec(mut tape, 3)
+    let app = App.new<Screen, Did>(Screen { tape, spec, presses: 0 })
+    let out = mirror(move Sys.turns() { op, arg =>
+        app.turn(op, arg, { s => shown(s) }, { mut s, move m, mut c => press(mut s, move m, mut c) })
+    }, presses, spoil)
+    let _ = app.finish()
+    out
+}
+
+test "Swift's own tree follows the view, and recovers if spoiled" {
+    provide { std.sys.Host, Live } {
+        for seed in 0u64..40 { assert in_swift(seed, 60, 0) == 0 }
+        // Spoiled every tenth press: each time it is asked for again, and no check fails.
+        for seed in 0u64..10 { assert in_swift(seed, 60, 10) == 6 }
+    }
+}

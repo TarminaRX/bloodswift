@@ -37,13 +37,20 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/app.blood` | `run`, `App`, and the turns Swift asks for |
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
 | `swiftui/view.blood`, `node.blood`, `style.blood` | The view tree, its JSON, styles |
-| `swiftui/swift/` | The renderer: `App` (turns, store), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
+| `swiftui/diff.blood` | What to send Swift: the changes since the last tree |
+| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
 | `ios/` | The iPhone build |
 
 `to_node` and `message` must walk the tree in the same order; a property test checks it. Swift finds a
-control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws.
+control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws. Before
+sending an event, take the node from `store.now.at(path)`: it draws what is pending, and only `at` gives
+a current `id`.
+
+Comparing and patching take a `Node` whole, so a new field needs `Eq` and nothing else. Two property
+tests in `diff_tests.blood` hold Swift's tree to the view: one in Blood alone, which shrinks, and one
+through the real `Store`.
 
 ## Commands
 
@@ -67,6 +74,8 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - Two test files in one package share a namespace: helper names must differ.
 - Nothing fallible (`?`) may run while a forked task is open.
 - zsh doesn't split `$list`; pass folders as an array.
+- A Mac app takes a bare argument for a file to open, and then shows no window.
+- SwiftUI skips a view that is `Equatable` and unchanged. `.equatable()` on top breaks `Spacer` inside.
 
 ## Testing
 

@@ -25,6 +25,7 @@ Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
 ```sh
 ./build.sh                  # builds everything; run it before `blood test`
 examples/gallery/gallery    # every view and style
+ROWS=10000 examples/rows/rows  # a long list (TICK=1 changes it by itself)
 examples/clock/clock        # a timer, background work and a web request
 examples/web/web            # any web request, and pictures
 examples/live/live          # download progress, a live event stream, a WebSocket
@@ -65,8 +66,9 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 }
 ```
 
-Blood sends the view to Swift as JSON, and Swift draws it with real SwiftUI views. A click goes back to
-Blood, which finds its message and runs `update`. Swift keeps no app state.
+Blood sends the view to Swift as JSON, and after that only what changed. Swift draws it with real
+SwiftUI views and builds only the rows of a list that are in sight. A click goes back to Blood, which
+finds its message and runs `update`. Swift keeps no app state.
 
 Web requests can use any method, headers and raw bytes, or save straight to a file:
 
@@ -100,14 +102,16 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 
 ## Known limits
 
-- **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
-  rows on an M5, before SwiftUI draws.
+- **Blood still builds and compares the whole view** on every change. With 10,000 rows that is about
+  5 ms on an M5, and SwiftUI takes about as long again.
+- **A list takes all the width on offer**, and its rows sit at its leading edge, or where `.Align` says.
+- **Only lists are lazy.** 10,000 children in a `.Column` or `.Form` are all built.
 - **Request headers** are plain ASCII.
 - **A WebSocket reconnects only with `reconnect: true`**, and starts afresh: sign in again on `.Opened`.
   Messages on their way when it drops can be lost. A server that stops answering is noticed within 40
   seconds.
-- **A busy stream redraws the screen for every part.** Wikipedia's live edits take about 15% of one M5
-  core.
+- **A busy stream redraws at most 60 times a second.** Wikipedia's live edits still take 13 to 18% of
+  one M5 core.
 - **A reply not saved to a file is held in memory**, whatever its size.
 - **Cancelling background work** hides its result but doesn't stop it.
 - **Each app exports one callback**, because Blood can't export generic functions.
