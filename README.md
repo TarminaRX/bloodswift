@@ -30,8 +30,6 @@
 
 </div>
 
-<br>
-
 `bloodswift` lets you write native macOS and iOS apps in [Blood](https://blood-lang.org/) on top of SwiftUI and Apple's system frameworks. An app is four things: a state type, a message enum, `view`, and `update`. No C structs, no Objective-C selectors, no delegate callbacks in app code — and the same source builds for Mac and iPhone.
 
 | Concern | You write | bloodswift handles |
@@ -42,8 +40,6 @@
 | **Verification** | Plain Blood tests with `.Memory`, `.Stub`, and `.Fixed` layers | Headless testing via `swiftui.testing` — no window, no real user data |
 
 > **Pre-alpha software:** Blood `0.0.30` is pre-alpha, and so is `bloodswift`. Inspired by [rswift](https://github.com/eugenehp/rswift), with no shared code.
-
----
 
 ## Quickstart
 
@@ -88,8 +84,6 @@ deps: [
 ]
 ```
 
----
-
 ## Packages
 
 | Package | Capabilities | iPhone |
@@ -99,8 +93,6 @@ deps: [
 | [`foundation/`](foundation) | Saved settings (`Defaults`), system info, bundle metadata, locale, dates, standard folders | Yes |
 | [`security/`](security) | Keychain storage for passwords and tokens | Yes |
 | [`appkit/`](appkit) | Clipboard, native alerts, file panels, screens, Finder / Workspace, Dock badge | Mac only |
-
----
 
 ## How it works
 
@@ -182,8 +174,6 @@ let _ = cmds.send(s.socket, "hello")
 
 Keep modifiers present across renders — pass `.None`, `false`, or `[]` when inactive — so SwiftUI preserves view identity, focus, and scroll position. [`examples/gallery`](examples/gallery) exercises every row above, and [`examples/dialog/main.blood`](examples/dialog/main.blood) shows calling AppKit or Foundation directly from `update`.
 
----
-
 ## Effects and testing
 
 Every external capability is modeled as a Blood `service`. Functions declare what they depend on via `needs`, and `provide` supplies either the real Apple framework layer or an in-memory test double:
@@ -215,8 +205,6 @@ provide { swiftui.Live, foundation.Live, security.Live, appkit.Live } { .. }
 
 Random bytes and hostnames come from Blood's own `std.sys.Random` and `std.sys.Env`.
 
----
-
 ## Examples
 
 Build the Swift libraries and every example from the repository root first (also required before running `blood test`):
@@ -240,8 +228,6 @@ examples/sysinfo/demo          # Foundation services and Keychain access
 examples/frameworks/demo       # calling Metal, Accelerate, and CryptoKit directly
 ```
 
----
-
 ## Running on iPhone
 
 Connect an unlocked iPhone running **iOS 17 or later**, then run from your app directory:
@@ -264,8 +250,6 @@ You'll need an Apple ID configured in **Xcode → Settings → Accounts** with a
 - Keychain items are scoped to the app, unreadable while the device is locked, and persist across app deletion.
 - `foundation.Defaults.Suite` with your own bundle ID maps to the app's standard defaults; sharing a suite across apps requires an App Group.
 - Blood's runtime uses two symbols introduced in iOS 17.4 (`os_sync_*`); [`ios/app/Wait.c`](ios/app/Wait.c) shims them for iOS 17.0–17.3. If a future Blood toolchain adds newer symbols, the binary may link and fail at launch on older iOS versions.
-
----
 
 ## Known limits
 
@@ -291,8 +275,6 @@ You'll need an Apple ID configured in **Xcode → Settings → Accounts** with a
 - **macOS alert/sheet quirks.** A Mac alert with only an OK button ignores Escape (use Return), and macOS sheets/dialogs do not dismiss on an outside click — both are system behavior.
 - **Pass folder names to `blood check` / `blood lint`.** Running bare `blood check` fails on Blood's own `objc` package; target packages explicitly instead (e.g. `blood check swiftui examples/todo`).
 - **Untested by hand on iOS:** swipe actions, long press, pull-to-refresh, drag gestures, and VoiceOver on physical iPhone hardware.
-
----
 
 ## License
 
