@@ -94,7 +94,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Fetched(response) => {
             s.fetch = 0
             s.page = match response {
-                .Reply { status, body } => "HTTP $status, ${body.len()} bytes"
+                .Reply(r) => "HTTP ${r.status}, ${r.body.len()} bytes"
                 .Failed(why) => "Failed: $why"
             }
         }

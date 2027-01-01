@@ -1,10 +1,44 @@
 /// Commands: what `update` asks to happen later, each ending in a message.
 namespace swiftui
 
-/// How a [[Cmds.get]] ended.
+/// Both parts are plain ASCII on one line; percent-encode anything else.
+@derive(std.Json, Eq, Show)
+pub struct Header { name: str, value: str }
+
+/// A web request. `HttpRequest { url }` alone is a plain GET.
+pub struct HttpRequest {
+    url: str
+    method: str = "GET"
+    headers: Vec<Header> = []
+    body: Vec<u8> = []
+    /// Milliseconds without any data before giving up.
+    timeout_ms: u64 = 60000
+    /// A file to write the body to instead of handing it over, for large files and for pictures to
+    /// show with `.Image`. Only a 2xx reply is saved, replacing what was there.
+    save_to: str = ""
+}
+
+/// What a server answered. Read JSON with `std.json.decode_bytes<T>(reply.body)`.
+pub struct Reply { status: u64, headers: Vec<Header>, body: Vec<u8> }
+
+/// Whether the status is 2xx.
+pub fn Reply.ok(r: Reply) -> bool { r.status >= 200 && r.status < 300 }
+
+/// The body as text. Bytes that aren't UTF-8 become U+FFFD.
+pub fn Reply.text(r: Reply) -> str { std.text.from_utf8_lossy(r.body) }
+
+/// A header's value, whatever the case of its name. Repeated ones are joined with commas.
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    for h in r.headers {
+        if std.text.eq_ignore_ascii_case(h.name, name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// How a [[Cmds.fetch]] ended.
 pub enum Response {
     /// The server answered, whatever the status.
-    Reply { status: u64, body: str }
+    Reply(Reply)
     /// No answer, such as a refused connection or a bad address.
     Failed(str)
 }
@@ -17,17 +51,34 @@ pub trait Effects {
     /// thread with nothing but the message, so it can't touch app state.
     fn perform(move msg: Self) -> Self from { msg } { msg }
 
-    /// The message to send when a [[Cmds.get]] ends. `tag` is the one given to `get`.
+    /// The message to send when a [[Cmds.fetch]] ends. `tag` is the one given to it.
     fn receive(move tag: Self, move response: Response) -> Self from { tag } { tag }
 }
 
 /// One thing for Swift to do. It holds no message: Swift only sees ids.
 @derive(std.Json)
-pub struct Request { id: u64, kind: str, ms: u64, url: str, job: u64 }
+pub struct Request {
+    id: u64
+    kind: str
+    ms: u64 = 0
+    job: u64 = 0
+    @std.Json(omit_empty)
+    url: str = ""
+    @std.Json(omit_empty)
+    method: str = ""
+    @std.Json(omit_empty)
+    headers: Vec<Header> = []
+    /// In base64.
+    @std.Json(omit_empty)
+    body: str = ""
+    @std.Json(omit_empty)
+    save_to: str = ""
+}
 
-/// What Swift sends when command `id` finishes.
+/// What Swift sends when command `id` finishes. A reply's body follows the JSON, after a newline:
+/// it can be large, and needn't be text.
 @derive(std.Json)
-pub struct Delivery { id: u64, job: u64, status: u64, body: str, error: str }
+pub struct Delivery { id: u64, job: u64, status: u64, headers: Vec<Header>, error: str }
 
 enum Waiting<M> {
     Timer(M)
@@ -43,27 +94,34 @@ pub fn Cmds.new<M>() -> Cmds<M> {
     Cmds { last: 0, requests: [], waiting: Map.new<u64, Waiting<M>>() }
 }
 
-priv fn Cmds.add<M>(mut c: Cmds<M>, move kind: str, ms: u64, move url: str, job: u64, move waiting: Waiting<M>) -> u64 {
+priv fn Cmds.add<M>(mut c: Cmds<M>, move request: Request, move waiting: Waiting<M>) -> u64 {
     c.last += 1
-    c.requests.push(Request { id: c.last, kind, ms, url, job })
+    request.id = c.last
+    c.requests.push(move request)
     c.waiting.insert(c.last, move waiting)
     c.last
 }
 
 /// Sends `msg` to `update` once, `ms` milliseconds from now. Ask again from there to repeat.
 pub fn Cmds.after<M>(mut c: Cmds<M>, ms: u64, move msg: M) -> u64 {
-    c.add(move "after", ms, move "", 0, .Timer(move msg))
+    c.add(Request { id: 0, kind: "after", ms }, .Timer(move msg))
 }
 
 /// Runs [[Effects.perform]] on `msg` off the main thread and sends what it returns.
 pub fn Cmds.run<M: std.Portable + std.Storable>(mut c: Cmds<M>, move msg: M) -> u64 {
     let job = std.hot.box_new_shared<M>(move msg)
-    c.add(move "run", 0, move "", job, .Job)
+    c.add(Request { id: 0, kind: "run", job }, .Job)
 }
 
 /// GETs an http or https `url` and sends [[Effects.receive]] of `tag` and the response.
 pub fn Cmds.get<M>(mut c: Cmds<M>, url: str, move tag: M) -> u64 {
-    c.add(move "get", 0, url.clone(), 0, .Get(move tag))
+    c.fetch(HttpRequest { url: url.clone() }, move tag)
+}
+
+/// Like [[Cmds.get]], for any request. Redirects are followed.
+pub fn Cmds.fetch<M>(mut c: Cmds<M>, move request: HttpRequest, move tag: M) -> u64 {
+    let HttpRequest { url, method, headers, body, timeout_ms, save_to } = request
+    c.add(Request { id: 0, kind: "fetch", ms: timeout_ms, url, method, headers, body: std.enc.base64_str(body, .Standard), save_to }, .Get(move tag))
 }
 
 /// Forgets command `id`, so its message never arrives, even one already on its way. A timer or
@@ -71,7 +129,7 @@ pub fn Cmds.get<M>(mut c: Cmds<M>, url: str, move tag: M) -> u64 {
 /// Does nothing if `id` has finished.
 pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
     if c.waiting.remove(id) is .Some(_) {
-        c.requests.push(Request { id, kind: "cancel", ms: 0, url: "", job: 0 })
+        c.requests.push(Request { id, kind: "cancel" })
     }
 }
 
@@ -82,8 +140,8 @@ pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
     out
 }
 
-/// The message a finished command sends, or none if it was cancelled.
-pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable>(mut c: Cmds<M>, d: Delivery) -> Option<M> {
+/// The message a finished command sends, or none if it was cancelled. `body` is a reply's.
+pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable>(mut c: Cmds<M>, d: Delivery, body: [u8]) -> Option<M> {
     // A job's result is taken out of its box even when nobody wants it, which frees it.
     let result: Option<M> = if d.job == 0 { .None } else { .Some(std.hot.box_into_inner<M>(d.job)) }
     let .Some(waiting) = c.waiting.remove(d.id) else { return .None }
@@ -92,7 +150,7 @@ pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable>(mut c: Cmds<M>, d:
         .Job => result
         .Get(tag) => {
             let response: Response = if d.error.is_empty() {
-                .Reply { status: d.status, body: d.body.clone() }
+                .Reply(Reply { status: d.status, headers: d.headers.clone(), body: body.to_vec() })
             } else {
                 .Failed(d.error.clone())
             }

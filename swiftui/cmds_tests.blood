@@ -18,13 +18,13 @@ impl Effects for Probe {
 
     fn receive(move tag: Probe, move response: Response) -> Probe {
         match move response {
-            .Reply { status, body: _ } => .Status(status)
+            .Reply(r) => .Status(r.status)
             .Failed(why) => .Failed(why)
         }
     }
 }
 
-priv fn done(id: u64) -> Delivery { Delivery { id, job: 0, status: 0, body: "", error: "" } }
+priv fn done(id: u64) -> Delivery { Delivery { id, job: 0, status: 0, headers: [], error: "" } }
 
 /// What Swift does for a "run" request, without the thread.
 priv fn work(job: u64) -> u64 {
@@ -39,9 +39,9 @@ test "a timer delivers its message once" {
     let requests = c.take_requests()
     assert requests.len() == 2 && requests[0].kind == "after" && requests[1].ms == 9
     assert c.take_requests().is_empty()
-    assert c.deliver(done(second)) is .Some(.Ring)
-    assert c.deliver(done(second)).is_none()
-    assert c.deliver(done(99)).is_none()
+    assert c.deliver(done(second), []) is .Some(.Ring)
+    assert c.deliver(done(second), []).is_none()
+    assert c.deliver(done(99), []).is_none()
 }
 
 test "a cancelled timer stays silent and tells Swift to stop it" {
@@ -51,7 +51,7 @@ test "a cancelled timer stays silent and tells Swift to stop it" {
     c.cancel(id)
     let requests = c.take_requests()
     assert requests.len() == 1 && requests[0].kind == "cancel" && requests[0].id == id
-    assert c.deliver(done(id)).is_none()
+    assert c.deliver(done(id), []).is_none()
     // Cancelling what has finished, or never was, asks for nothing.
     c.cancel(id)
     c.cancel(0)
@@ -65,7 +65,7 @@ test "a job's result comes back, unless it was cancelled" {
     assert requests[0].kind == "run"
     let d = done(id)
     d.job = work(requests[0].job)
-    assert c.deliver(d) is .Some(.Twice(42))
+    assert c.deliver(d, []) is .Some(.Twice(42))
 
     let id = c.run(.Twice(1))
     let requests = c.take_requests()
@@ -73,7 +73,7 @@ test "a job's result comes back, unless it was cancelled" {
     let d = done(id)
     d.job = work(requests[0].job)
     let result = d.job
-    assert c.deliver(d).is_none()
+    assert c.deliver(d, []).is_none()
     // The unwanted result was freed.
     assert std.hot.try_box_into_inner<Probe>(result).is_none()
 }
@@ -84,10 +84,24 @@ test "a response goes through receive" {
     assert c.take_requests()[0].url == "http://example.invalid/"
     let d = done(id)
     d.status = 404
-    assert c.deliver(d) is .Some(.Status(404))
+    assert c.deliver(d, []) is .Some(.Status(404))
 
     let id = c.get("nowhere", .Page)
     let d = done(id)
     d.error = "no such place"
-    assert c.deliver(d) is .Some(.Failed("no such place"))
+    assert c.deliver(d, []) is .Some(.Failed("no such place"))
+}
+
+test "a request carries everything Swift needs, and nothing empty" {
+    let c = Cmds.new<Probe>()
+    let _ = c.fetch(HttpRequest { url: "https://a.b/", method: "POST", headers: [Header { name: "X-A", value: "1" }], body: [0u8, 255], timeout_ms: 5 }, .Page)
+    let _ = c.after(7, .Ring)
+    let json = std.json.encode<Vec<Request>>(c.take_requests())
+    assert json == r#"[{"id":1,"kind":"fetch","ms":5,"job":0,"url":"https://a.b/","method":"POST","headers":[{"name":"X-A","value":"1"}],"body":"AP8="},{"id":2,"kind":"after","ms":7,"job":0}]"#
+}
+
+test "a reply finds headers in any case and reads as text" {
+    let r = Reply { status: 204, headers: [Header { name: "Content-Type", value: "text/plain" }], body: [104u8, 105, 255] }
+    assert r.ok() && r.header("content-type") == .Some("text/plain") && r.header("x").is_none()
+    assert r.text() == "hi\u{FFFD}"
 }

@@ -48,8 +48,14 @@ final class Store {
 
     /// Gives Blood an event or a finished command. One that arrives while Blood is busy, say from a
     /// dialog `update` opened, waits its turn: Blood traps on a second borrow of the app.
-    func post(_ op: Op, _ value: some Encodable) {
-        inbox.append((op, try! JSONEncoder().encode(value)))
+    /// `body` follows the JSON, after a newline. The JSON itself never holds one.
+    func post(_ op: Op, _ value: some Encodable, body: Data? = nil) {
+        var message = try! JSONEncoder().encode(value)
+        if let body {
+            message.append(10)
+            message.append(body)
+        }
+        inbox.append((op, message))
         if busy { return }
         busy = true
         defer { busy = false }

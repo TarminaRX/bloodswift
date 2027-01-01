@@ -13,7 +13,7 @@ Blood is pre-alpha, and so is this.
 
 | Package | What it does | iPhone |
 |---|---|---|
-| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, HTTP GET | yes |
+| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests | yes |
 | [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
 | [`security/`](security) | Keychain passwords, secure random bytes | not yet |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
@@ -26,6 +26,7 @@ Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
 ./build.sh                  # builds everything; run it before `blood test`
 examples/gallery/gallery    # every view and style
 examples/clock/clock        # a timer, background work and a web request
+examples/web/web            # any web request, and pictures
 examples/todo/todo          # a to-do list that remembers its tasks
 examples/dialog/dialog      # alerts and file panels from a SwiftUI app
 examples/desktop/desktop    # AppKit from the command line
@@ -66,6 +67,15 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 Blood sends the view to Swift as JSON, and Swift draws it with real SwiftUI views. A click goes back to
 Blood, which finds its message and runs `update`. Swift keeps no app state.
 
+Web requests can use any method, headers and raw bytes, or save straight to a file:
+
+```blood
+let _ = cmds.fetch(swiftui.HttpRequest { url, method: "POST", body: std.bytes.of_str(json) }, .Sent)
+let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path }, .Downloaded)
+```
+
+They go through Apple's URLSession rather than Blood's own `http` package, whose TLS is unaudited.
+
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
 ## On an iPhone
@@ -81,7 +91,9 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 
 - **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
   rows on an M5, before SwiftUI draws.
-- **HTTP is GET only, and text only.**
+- **Web requests report nothing until they finish:** no progress, streaming or WebSockets. Headers are
+  plain ASCII.
+- **A reply not saved to a file is held in memory**, whatever its size.
 - **Cancelling background work** hides its result but doesn't stop it.
 - **Each app exports one callback**, because Blood can't export generic functions.
 - **The keychain ties an item to the program that saved it.** Rebuilding an unsigned program can make

@@ -66,9 +66,17 @@ pub fn handle<S: std.Storable, M: Effects + std.Portable + std.Storable>(
         }
         // A command finished.
         3 => {
-            let d: Delivery = std.json.decode_bytes<Delivery>(buf) catch { std.json.Bad { .. } => return 0 }
+            let split = buf.len()
+            for i in 0..buf.len() {
+                if buf[i] == '\n' {
+                    split = i
+                    break
+                }
+            }
+            let d: Delivery = std.json.decode_bytes<Delivery>(buf[..split]) catch { std.json.Bad { .. } => return 0 }
+            let body = buf[std.num.min(split + 1, buf.len())..]
             std.hot.with_box_mut<App<S, M>, u64>(app, |mut a: App<S, M>| -> u64 {
-                let .Some(m) = a.cmds.deliver(d) else { return 0 }
+                let .Some(m) = a.cmds.deliver(d, body) else { return 0 }
                 update(mut a.state, move m, mut a.cmds)
                 1
             })

@@ -1,0 +1,177 @@
+/// Real requests through Swift to a server on this machine, with no window.
+namespace web
+
+/// What the server received: the head, then the body.
+struct Seen { head: str, body: Vec<u8> }
+
+/// Takes one request, answers `head` (status line and headers, no blank line) and `body`.
+priv fn serve(listener: std.os.Fd, head: str, body: [u8]) -> Seen needs { std.sys.Net } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    errdefer std.sys.Net.close_quiet(move client)
+    let got = std.bytes.Bytes.new()
+    let end: Option<u64> = .None
+    let want: u64 = 0
+    while end.is_none() || got.len() < want {
+        if std.sys.Net.recv_upto(client, mut got, 65536)? == 0 { break }
+        if end.is_none() {
+            // By bytes: a header that isn't UTF-8 would move positions in converted text.
+            let bytes = got.view_of()
+            for i in 3..bytes.len() {
+                if bytes[i] == '\n' && bytes[i - 1] == '\r' && bytes[i - 2] == '\n' {
+                    end = .Some(i + 1)
+                    want = i + 1
+                    for line in std.text.from_utf8_lossy(bytes[..i]).lines() {
+                        if line.starts_with("Content-Length: ") { want += std.num.parse_u64(line[16..].trim()) ?? 0 }
+                    }
+                    break
+                }
+            }
+        }
+    }
+    let split = end ?? got.len()
+    let out = std.bytes.Bytes.new()
+    out.push_str("$head\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n")
+    out.push_bytes(body)
+    std.sys.Net.send(client, out.view_of())?
+    std.sys.Net.close_quiet(move client)
+    Seen { head: std.text.from_utf8_lossy(got.view_of()[..split]), body: got.view_of()[split..].to_vec() }
+}
+
+/// What the app last received, and how many commands were left after `limit` ms.
+struct Played { state: State, left: u64 }
+
+priv fn play(move state: State, move cmds: swiftui.Cmds<Msg>, limit: u64) -> Played needs { swiftui.Sys, TestCalls } {
+    let app = swiftui.open<State, Msg>(move state, move cmds)
+    let left = swiftui.settle(app, TestCalls.call(), limit)
+    Played { state: std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state, left }
+}
+
+/// Like `update`, but keeps a reply's bytes as hex in `text`, and stops the first command when the
+/// address changes.
+priv fn keep(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Got(.Reply(r)) => {
+            s.status = "${r.status} ${r.header("x-note") ?? "-"} ${r.body.len()}"
+            s.text = if r.body.len() < 1000 { std.enc.hex_str(r.body) } else { "${r.body[0]} ${r.body[r.body.len() - 1]}" }
+        }
+        .Url(text) => {
+            s.url = text
+            cmds.cancel(1)
+        }
+        other => update(mut s, other, mut cmds)
+    }
+}
+
+@c_fn("web_test_call")
+pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, keep) }
+
+priv extern service TestCalls {
+    @c_symbol("web_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
+priv fn fetch(move r: swiftui.HttpRequest) -> State needs { swiftui.Sys, TestCalls } {
+    let cmds = swiftui.Cmds.new<Msg>()
+    let _ = cmds.fetch(r, .Sent)
+    let played = play(start(move "/nowhere"), move cmds, 8000)
+    assert played.left == 0
+    played.state
+}
+
+test "bytes go both ways untouched, with the method and headers asked for" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // A zero, newlines, a quote, and bytes that are not UTF-8.
+        let odd: Vec<u8> = [0, 10, 13, 34, 92, 128, 255, 10]
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            scope {
+                let server = fork { serve(listener, "HTTP/1.1 201 Created\r\nX-Note: kept", odd)? }
+                let s = fetch(swiftui.HttpRequest {
+                    url: "http://127.0.0.1:$port/a?b=c%20d", method: method.clone(), body: odd.clone(),
+                    headers: [swiftui.Header { name: "X-Mine", value: "hello" }],
+                })
+                let seen = std.tasks.Task.join(move server)?
+                assert seen.head.starts_with("$method /a?b=c%20d HTTP/1.1\r\n") && seen.head.contains("X-Mine: hello\r\n")
+                assert std.enc.hex_str(seen.body) == std.enc.hex_str(odd)
+                assert s.status == "201 kept 8" && s.text == std.enc.hex_str(odd)
+            }
+        }
+    }
+}
+
+test "a 20 MB reply arrives whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let big: Vec<u8> = Vec.filled(20_000_000, 7)
+        big[19_999_999] = 9
+        scope {
+            let server = fork { serve(listener, "HTTP/1.1 200 OK", big)? }
+            let s = fetch(swiftui.HttpRequest { url: "http://127.0.0.1:$port/" })
+            assert std.tasks.Task.join(move server).is_ok()
+            assert s.status == "200 - 20000000" && s.text == "7 9"
+        }
+    }
+}
+
+test "a download is saved whole, and an error page doesn't replace it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let dir = std.r#test.TempDir.with_prefix("bloodswift-web")?
+        defer std.r#test.TempDir.close(move dir) ?? ()
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        // The folder in between doesn't exist yet.
+        let path = dir.join("new/picture")?
+        let cases: Vec<(str, str, str)> = [("200 OK", "first", "first"), ("200 OK", "second", "second"), ("404 Not Found", "gone", "second")]
+        for (status, sent, kept) in cases {
+            scope {
+                let server = fork { serve(listener, "HTTP/1.1 $status", std.bytes.of_str(sent))? }
+                let s = fetch(swiftui.HttpRequest { url: "http://127.0.0.1:$port/", save_to: path.clone() })
+                assert std.tasks.Task.join(move server).is_ok()
+                // Only the page that wasn't saved is handed over.
+                assert s.status == if status == "200 OK" { "200 - 0" } else { "404 - 4" }
+            }
+            assert std.sys.Fs.read_text(path)? == kept
+        }
+    }
+}
+
+test "bad requests fail with a reason and never leave this machine" {
+    provide { swiftui.Sys, TestCalls } {
+        let at = "http://127.0.0.1:1/"
+        let sneaky = swiftui.Header { name: "X-A", value: "1\r\nX-Admin: yes" }
+        assert fetch(swiftui.HttpRequest { url: at.clone(), headers: [sneaky] }).status.contains("plain ASCII")
+        assert fetch(swiftui.HttpRequest { url: at.clone(), method: "GET /x HTTP/1.1\r\nA" }).status.contains("plain ASCII")
+        assert fetch(swiftui.HttpRequest { url: at.clone(), headers: [swiftui.Header { name: "X-A", value: "é" }] }).status.contains("plain ASCII")
+        assert fetch(swiftui.HttpRequest { url: at.clone(), body: [1u8] }).status.contains("can't have a body")
+        assert fetch(swiftui.HttpRequest { url: "file:///etc/hosts" }).status.contains("not an http or https address")
+        assert fetch(swiftui.HttpRequest { url: at.clone() }).status.starts_with("Failed: ")
+    }
+}
+
+test "a request can time out, or be cancelled while the server thinks" {
+    provide { std.sys.Host, swiftui.Sys, TestCalls } {
+        // It takes connections and never answers.
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
+        assert fetch(swiftui.HttpRequest { url: url.clone(), timeout_ms: 300 }).status.contains("timed out")
+
+        // The timer cancels the request, which would otherwise hold on for a minute.
+        let cmds = swiftui.Cmds.new<Msg>()
+        let _ = cmds.fetch(swiftui.HttpRequest { url }, .Sent)
+        let _ = cmds.after(200, .Url("later"))
+        let played = play(start(move "/nowhere"), move cmds, 5000)
+        assert played.left == 0 && played.state.url == "later" && played.state.status == ""
+    }
+}
+
+test "a GET goes without the body on screen" {
+    let s = start(move "")
+    assert request(s).method == "POST" && !request(s).body.is_empty() && request(s).headers.len() == 1
+    s.method = 0
+    assert request(s).method == "GET" && request(s).body.is_empty() && request(s).headers.is_empty()
+}
