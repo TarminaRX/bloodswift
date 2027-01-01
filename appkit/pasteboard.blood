@@ -1,0 +1,68 @@
+/// Reading and writing text on a pasteboard. Needs no `MainThread`.
+namespace appkit
+
+/// `General` is the clipboard the user copies to. `Named` is shared by every process that
+/// uses the same name.
+pub enum Pasteboard { General, Named(str) }
+
+priv const PLAIN_TEXT: str = "public.utf8-plain-text"
+
+/// A new pasteboard nobody else uses. It outlives the process until `release_globally`.
+pub fn Pasteboard.unique() -> Pasteboard needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let board = Sys.unique(Sys.board_class())
+        defer objc.end_autoreleased(move board)
+        let name = Sys.name(board)
+        defer objc.end_autoreleased(move name)
+        Pasteboard.Named(foundation.from_ns(name))
+    }
+}
+
+priv fn Pasteboard.handle(p: Pasteboard) -> objc.Id<objc.AnyObj> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    match p {
+        .General => Sys.general(Sys.board_class())
+        .Named(name) => with_ns(name) { ns => Sys.named(Sys.board_class(), ns) }
+    }
+}
+
+/// The text on the pasteboard, up to its first NUL. `None` if it holds no text.
+pub fn Pasteboard.read(p: Pasteboard) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = p.handle()
+        defer objc.end_autoreleased(move board)
+        with_ns(PLAIN_TEXT) { kind =>
+            let .Some(text) = Sys.string_for(board, kind) else { return .None }
+            defer objc.end_autoreleased(move text)
+            .Some(foundation.from_ns(text))
+        }
+    }
+}
+
+/// Replaces everything on the pasteboard with `text`. False if the system refuses.
+pub fn Pasteboard.write(p: Pasteboard, text: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = p.handle()
+        defer objc.end_autoreleased(move board)
+        let _ = Sys.clear(board)
+        with_ns(PLAIN_TEXT) { kind => with_ns(text) { s => Sys.set_string(board, s, kind) } }
+    }
+}
+
+/// Goes up each time the contents are replaced, by any process. Poll it to spot a change.
+pub fn Pasteboard.change_count(p: Pasteboard) -> i64 needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = p.handle()
+        defer objc.end_autoreleased(move board)
+        Sys.change_count(board)
+    }
+}
+
+/// Removes a named pasteboard from the system. Does nothing to `General`.
+pub fn Pasteboard.release_globally(p: Pasteboard) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if p is .General { return }
+    objc.with_autorelease_pool() {
+        let board = p.handle()
+        defer objc.end_autoreleased(move board)
+        Sys.release_globally(board)
+    }
+}

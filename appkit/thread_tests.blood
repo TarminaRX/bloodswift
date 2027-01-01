@@ -1,0 +1,37 @@
+/// Blood's own tasks cannot reach these calls at all: the compiler refuses. A block that
+/// Objective-C runs on another thread can, so the calls check for themselves.
+namespace appkit
+
+priv extern service Queue {
+    @objc_class("NSOperationQueue") fn cls() -> objc.ObjcClass
+    @objc("new") fn new(c: objc.ObjcClass) -> objc.Retained<objc.AnyObj>
+    @objc("addOperationWithBlock:") fn add(q: objc.Id<objc.AnyObj>, b: objc.ObjcBlock<fn() -> ()>)
+    @objc("waitUntilAllOperationsAreFinished") fn wait(q: objc.Id<objc.AnyObj>)
+    @objc_block("repeatable") fn block(f: () -> ()) -> objc.ObjcBlock<fn() -> ()>
+}
+
+test "a UI call off the main thread fails instead of crashing" {
+    provide { Live, Queue, objc.BlockSys, objc.DarwinBlockRuntime } {
+        // The block cannot return anything, so it leaves what happened on a private pasteboard.
+        let result = Pasteboard.Named("bloodswift.appkit.off-main-thread-test")
+        result.release_globally()
+        defer result.release_globally()
+        let b = Queue.block() {
+            let outcome = try {
+                let _ = screens()?
+                "allowed"
+            } catch {
+                objc.OffMainThread { .. } => "refused"
+            }
+            let _ = Pasteboard.Named("bloodswift.appkit.off-main-thread-test").write(outcome)
+        }
+        defer objc.block_release(move b)
+        let queue = Queue.new(Queue.cls())
+        defer objc.release(move queue)
+        objc.with_id(queue) { q =>
+            Queue.add(q, b)
+            Queue.wait(q)
+        }
+        assert (result.read() ?? "the block did not run") == "refused"
+    }
+}
