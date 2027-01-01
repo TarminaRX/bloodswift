@@ -1,0 +1,200 @@
+/// What Swift is sent to keep its tree equal to the view: everything once, then only what changed.
+/// Nodes are compared and written whole, so a new field of [[Node]] needs nothing here.
+namespace swiftui
+
+/// The bytes that take Swift from `sent` to `next`, or to all of `next` if `full` or nothing was sent.
+/// `sent` becomes `next`. Empty if Swift has it already. `count` is how many nodes `next` has.
+fn frame(mut sent: Option<Node>, move next: Node, count: u64, rev: u64, full: bool) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"rev\":")
+    out.push_u64(rev)
+    out.push_str(",\"count\":")
+    out.push_u64(count)
+    let before = std.mem.replace(mut sent, .None)
+    match move before {
+        .Some(old) if !full => {
+            out.push_str(",\"patch\":")
+            if diff(mut old, mut next, 0, mut out) { out.push_byte('}') } else { out.truncate(0) }
+        }
+        _ => {
+            unique(mut next)
+            out.push_str(",\"root\":")
+            out.push_str(std.json.encode<Node>(next))
+            out.push_byte('}')
+        }
+    }
+    sent = .Some(move next)
+    out
+}
+
+/// Writes what turns `old` into `new`, child `i` of its parent, or nothing if they are alike. Both are
+/// left as they were, but for `new`'s duplicate keys.
+priv fn diff(mut old: Node, mut new: Node, i: u64, mut out: std.bytes.Bytes) -> bool {
+    let same = same_fields(mut old, mut new)
+    // Most nodes are leaves that haven't changed, so they cost no more than the comparison.
+    if same && old.children.is_empty() && new.children.is_empty() { return false }
+    let mark = out.len()
+    out.push_str("{\"i\":")
+    out.push_u64(i)
+    let changed = !same
+    if !same {
+        let kids = std.mem.take(mut new.children)
+        out.push_str(",\"set\":")
+        out.push_str(std.json.encode<Node>(new))
+        new.children = kids
+    }
+    let moved = matches(old.children, mut new.children)
+    if moved is .Some(from) {
+        out.push_str(",\"was\":")
+        out.push_u64(old.children.len())
+        out.push_str(",\"kids\":[")
+        pieces(from, mut new.children, mut out)
+        out.push_byte(']')
+        changed = true
+    }
+    let subs = out.len()
+    out.push_str(",\"sub\":[")
+    let first = out.len()
+    for j in 0..new.children.len() {
+        let f = j
+        if moved is .Some(from) {
+            if from[j] is .Some(at) { f = at } else { continue }
+        }
+        let before = out.len()
+        if before > first { out.push_byte(',') }
+        if !diff(mut old.children[f], mut new.children[j], j, mut out) { out.truncate(before) }
+    }
+    if out.len() == first {
+        out.truncate(subs)
+    } else {
+        out.push_byte(']')
+        changed = true
+    }
+    if changed { out.push_byte('}') } else { out.truncate(mark) }
+    changed
+}
+
+/// Whether two nodes differ in nothing but their children and their place in the walk.
+priv fn same_fields(mut a: Node, mut b: Node) -> bool {
+    let left = std.mem.take(mut a.children)
+    let right = std.mem.take(mut b.children)
+    let id = a.id
+    a.id = b.id
+    let same = a == b
+    a.id = id
+    a.children = left
+    b.children = right
+    same
+}
+
+/// For each new child, the old one it carries on from, or `.None` if each carries on from the one in
+/// its own place. Keyed children are matched by key. Others by place: from both ends while the kinds
+/// agree, so one that appears doesn't displace those after it.
+priv fn matches(old: Vec<Node>, mut new: Vec<Node>) -> Option<Vec<Option<u64>>> {
+    let (was, now) = (old.len(), new.len())
+    let by_key = keyed(new)
+    if by_key {
+        if same_keys(old, new) { return .None }
+        rekey(mut new)
+        // Alike again if it only differed in which keys were twice.
+        if same_keys(old, new) { return .None }
+    } else if was == now && same_kinds(old, new) {
+        return .None
+    }
+    let from: Vec<Option<u64>> = Vec.with_capacity<Option<u64>>(now)
+    if by_key {
+        if keyed(old) {
+            let places = Map.new<u64, u64>()
+            for i in 0..was {
+                if old[i].key is .Some(k) { places.insert(k, i) }
+            }
+            for j in 0..now {
+                if new[j].key is .Some(k) { from.push(places.lookup(k)) }
+            }
+            return .Some(from)
+        }
+    }
+    let least = std.num.min(was, now)
+    let head: u64 = 0
+    while head < least && old[head].kind == new[head].kind { head += 1 }
+    let tail: u64 = 0
+    while tail < least - head && old[was - 1 - tail].kind == new[now - 1 - tail].kind { tail += 1 }
+    for j in 0..now {
+        if j >= now - tail {
+            from.push(.Some(was - (now - j)))
+        } else if j < head || (j < was - tail && old[j].kind == new[j].kind) {
+            from.push(.Some(j))
+        } else {
+            from.push(.None)
+        }
+    }
+    .Some(from)
+}
+
+priv fn same_kinds(old: Vec<Node>, new: Vec<Node>) -> bool {
+    for i in 0..old.len() {
+        if old[i].kind != new[i].kind { return false }
+    }
+    true
+}
+
+priv fn keyed(kids: Vec<Node>) -> bool {
+    for i in 0..kids.len() {
+        if kids[i].key.is_none() { return false }
+    }
+    !kids.is_empty()
+}
+
+/// Whether the keys are those Swift has, in the same order. Those are already unique.
+priv fn same_keys(old: Vec<Node>, new: Vec<Node>) -> bool {
+    if old.len() != new.len() { return false }
+    for i in 0..old.len() {
+        if old[i].key != new[i].key { return false }
+    }
+    true
+}
+
+/// Gives keyed siblings keys of their own, since SwiftUI can't tell two alike apart. The first keeps
+/// its key, and the rest get unused ones from the top of the range.
+priv fn rekey(mut kids: Vec<Node>) {
+    let taken = Set.new<u64>()
+    let twice: Vec<u64> = []
+    for i in 0..kids.len() {
+        let .Some(k) = kids[i].key else { continue }
+        if !taken.insert(k) { twice.push(i) }
+    }
+    let spare = std.u64.MAX
+    for i in twice {
+        while !taken.insert(spare) { spare -= 1 }
+        kids[i].key = .Some(spare)
+    }
+}
+
+/// [[rekey]] all through a tree that is sent whole.
+priv fn unique(mut n: Node) {
+    if keyed(n.children) { rekey(mut n.children) }
+    for i in 0..n.children.len() { unique(mut n.children[i]) }
+}
+
+/// The new children in order: runs of old ones to keep, and new ones in full.
+priv fn pieces(from: Vec<Option<u64>>, mut new: Vec<Node>, mut out: std.bytes.Bytes) {
+    let j: u64 = 0
+    while j < from.len() {
+        if j > 0 { out.push_byte(',') }
+        if from[j] is .Some(start) {
+            let count: u64 = 1
+            while j + count < from.len() && from[j + count] == .Some(start + count) { count += 1 }
+            out.push_str("{\"from\":")
+            out.push_u64(start)
+            out.push_str(",\"count\":")
+            out.push_u64(count)
+            j += count
+        } else {
+            unique(mut new[j])
+            out.push_str("{\"node\":")
+            out.push_str(std.json.encode<Node>(new[j]))
+            j += 1
+        }
+        out.push_byte('}')
+    }
+}

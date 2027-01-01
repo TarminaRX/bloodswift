@@ -6,12 +6,6 @@ import AppKit
 /// One turn of the app, in Blood: an `Op` and its argument. All but `work` run on the main thread.
 typealias Turns = @Sendable @convention(block) (UInt64, UInt64) -> UInt64
 
-/// What passes between Swift and Blood in a turn, as Blood reads and writes it from within.
-@MainActor private enum Mail {
-    static var incoming = Data()
-    static var outgoing = Data()
-}
-
 @_cdecl("bloodswift_ui_read")
 func read(_ out: UnsafeMutablePointer<UInt8>?, _ room: Int) -> Int {
     nonisolated(unsafe) let out = out
@@ -43,75 +37,6 @@ struct Event: Encodable {
     let id: UInt64
     var text = ""
     var value = 0.0
-}
-
-/// Holds the last view Blood described. All app state stays in Blood.
-@MainActor @Observable
-final class Store {
-    private(set) var root: Node
-    @ObservationIgnored private let turns: Turns
-    @ObservationIgnored private var inbox: [(Op, Data)] = []
-    @ObservationIgnored private var busy = false
-    @ObservationIgnored let commands = Commands()
-
-    init(_ turns: @escaping Turns) {
-        self.turns = turns
-        root = Node(id: 0, key: 0, kind: "text", text: "", prompt: "", on: false, value: 0, children: [])
-        commands.store = self
-        refresh()
-        collect()
-    }
-
-    func send(_ e: Event) { post(.event, e) }
-
-    /// Gives Blood an event or a finished command. One that arrives while Blood is busy, say from a
-    /// dialog `update` opened, waits its turn: Blood traps on a second borrow of the app.
-    /// `body` follows the JSON, after a newline. The JSON itself never holds one.
-    func post(_ op: Op, _ value: some Encodable, body: Data? = nil) {
-        var message = try! JSONEncoder().encode(value)
-        if let body {
-            message.append(10)
-            message.append(body)
-        }
-        inbox.append((op, message))
-        if busy { return }
-        busy = true
-        defer { busy = false }
-        while !inbox.isEmpty {
-            let (op, message) = inbox.removeFirst()
-            Mail.incoming = message
-            _ = turn(op)
-            collect()
-            refresh()
-        }
-    }
-
-    /// Runs `perform` for one job on a background thread, then hands back the id of its result.
-    func work(id: UInt64, job: UInt64) {
-        let turns = turns
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = turns(Op.work.rawValue, job)
-            checkTrap()
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.commands.finish(Delivery(id: id, job: result)) }
-            }
-        }
-    }
-
-    private func collect() {
-        if turn(.commands) { commands.start(try! JSONDecoder().decode([Request].self, from: Mail.outgoing)) }
-    }
-
-    private func refresh() {
-        if turn(.view) { root = try! JSONDecoder().decode(Node.self, from: Mail.outgoing) }
-    }
-
-    /// True if Blood had something to say.
-    private func turn(_ op: Op) -> Bool {
-        let answered = turns(op.rawValue, 0) != 0
-        checkTrap()
-        return answered
-    }
 }
 
 @MainActor private var title = ""
@@ -169,7 +94,26 @@ func settle(_ turns: @escaping Turns, _ limit: UInt64) -> UInt64 {
             _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
         }
         let left = store.commands.count
-        store.commands.stop()
+        store.stop()
         return UInt64(left)
+    }
+}
+
+/// Test hook: presses node 1 `steps` times, checking the tree here against a whole one after each. Every
+/// `spoil`th press first spoils it, by turns losing a node and missing a frame. Returns how many checks
+/// failed in the high half, and how many times the tree was asked for again in the low.
+@_cdecl("bloodswift_ui_mirror")
+func mirror(_ turns: @escaping Turns, _ steps: UInt64, _ spoil: UInt64) -> UInt64 {
+    MainActor.assumeIsolated {
+        let store = Store(turns)
+        var wrong: UInt64 = 0
+        for step in 0..<steps {
+            if spoil > 0 && step % spoil == 0 { store.spoil(losingNode: (step / spoil) % 2 == 0) }
+            store.send(Event(id: 1))
+            if !store.faithful() { wrong += 1 }
+        }
+        let repairs = UInt64(store.repairs)
+        store.stop()
+        return wrong << 32 | repairs
     }
 }

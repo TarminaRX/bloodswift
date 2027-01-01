@@ -57,7 +57,7 @@ pub enum Color {
 pub enum Align { Leading, Center, Trailing, Top, Bottom }
 
 /// One style as Swift reads it.
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Mod {
     name: str
     @std.Json(omit_empty)

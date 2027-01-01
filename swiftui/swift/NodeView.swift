@@ -2,20 +2,24 @@ import SwiftUI
 
 /// Mirrors `Node` in `node.blood`.
 struct Node {
-    let id: UInt64
-    let key: UInt64
+    /// Right only for a node that [[Node.at]] returned: patches don't renumber the rest.
+    var id: UInt64
+    var key: UInt64
     let kind: String
     let text: String
     let prompt: String
     let on: Bool
     /// -1 when Blood sent none.
     let value: Double
-    let children: [Node]
+    var children: [Node]
     var icon = ""
     var args: [Double] = []
     var options: [String] = []
     var icons: [String] = []
     var mods: [Mod] = []
+    /// Set by the store: new whenever anything in the subtree is, and its number of nodes.
+    var stamp: UInt64 = 0
+    var size = 1
 }
 
 // In an extension, so the memberwise initializer stays.
@@ -53,21 +57,32 @@ extension Node: Decodable {
 }
 
 extension Node {
-    /// The node reached by `path`: a list's children by key, any other's by position. This is how SwiftUI
-    /// tells views apart, and unlike `id` it holds when something earlier in the tree appears.
+    /// The node reached from the root by `path`: a list's children by key, any other's by position. This
+    /// is how SwiftUI tells views apart, and unlike `id` it holds when something earlier in the tree
+    /// appears. Its `id` is its place in the depth-first walk.
     func at(_ path: ArraySlice<UInt64>) -> Node? {
-        guard let step = path.first else { return self }
-        let next = kind == "list" ? children.first { $0.key == step }
-            : step < children.count ? children[Int(step)] : nil
-        return next?.at(path.dropFirst())
+        var node = self
+        var id = 0
+        for step in path {
+            guard let i = node.kind == "list" ? node.children.firstIndex(where: { $0.key == step })
+                : step < node.children.count ? Int(step) : nil else { return nil }
+            id += node.children[..<i].reduce(1) { $0 + $1.size }
+            node = node.children[i]
+        }
+        node.id = UInt64(id)
+        return node
     }
 }
 
-struct NodeView: View {
+/// SwiftUI doesn't draw a view again if it is equal, so a change costs what it touches. Don't wrap it in
+/// `.equatable()`: a `Spacer` inside that forgets which way its stack runs.
+struct NodeView: View, Equatable {
     let node: Node
     let store: Store
     /// The way here from the root, for [[Node.at]].
     var path: [UInt64] = []
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.node.stamp == b.node.stamp && a.path == b.path }
 
     var body: some View {
         node.mods.reduce(AnyView(content)) { $1.apply(to: $0, alignment: node.alignment) }
@@ -107,7 +122,8 @@ struct NodeView: View {
         case "column": VStack(alignment: node.stackAlignment, spacing: node.spacing ?? 12) { positional }
         case "list":
             ScrollView {
-                VStack(alignment: node.stackAlignment, spacing: node.spacing) {
+                // Only the rows in sight are made, however many there are.
+                LazyVStack(alignment: node.stackAlignment, spacing: node.spacing) {
                     ForEach(node.children, id: \.key) { NodeView(node: $0, store: store, path: path + [$0.key]) }
                 }
             }
@@ -130,17 +146,17 @@ struct NodeView: View {
     /// A press of this button or switch. Blood can change the screen by itself, so the control may have
     /// moved, gone, or become another since it was drawn. Only the one the user saw is pressed.
     private func press() {
-        guard let now = store.root.at(path[...]), now.kind == node.kind, now.text == node.text else { return }
+        guard let now = store.now.at(path[...]), now.kind == node.kind, now.text == node.text else { return }
         store.send(Event(id: now.id))
     }
 
     /// A new value for this control. Its label may have changed meanwhile, as a stepper's often does.
     private func send(value: Double) {
-        guard let now = store.root.at(path[...]), now.kind == node.kind else { return }
+        guard let now = store.now.at(path[...]), now.kind == node.kind else { return }
         store.send(Event(id: now.id, value: value))
     }
 
-    /// This view's node in Blood's latest tree, which is newer than `node` until SwiftUI rebuilds the view.
+    /// This view's node in the store's tree, which is newer than `node` until SwiftUI rebuilds the view.
     private var latest: Node {
         store.root.at(path[...]).flatMap { $0.kind == node.kind ? $0 : nil } ?? node
     }
@@ -150,7 +166,11 @@ struct NodeView: View {
     private var text: Binding<String> {
         Binding(
             get: { latest.text },
-            set: { if $0 != latest.text { store.send(Event(id: latest.id, text: $0)) } })
+            set: {
+                if $0 != latest.text, let now = store.now.at(path[...]), now.kind == node.kind {
+                    store.send(Event(id: now.id, text: $0))
+                }
+            })
     }
 
     private var number: Binding<Double> {
