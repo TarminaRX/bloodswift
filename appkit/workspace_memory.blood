@@ -1,0 +1,97 @@
+/// A Mac that opens nothing, for tests.
+namespace appkit
+
+/// What [[Workspace.Memory]] remembers, and the apps it pretends to have. Call these as
+/// `appkit.Workspace.Memory.opened()` and so on.
+pub service WorkspaceLog {
+    fn opened() -> Vec<str>;
+    fn revealed() -> Vec<str>;
+    fn add_app(bundle_id: str, name: str);
+}
+
+priv struct App { id: str, name: str }
+
+priv struct Visits { opened: Vec<str> = [], revealed: Vec<str> = [], apps: Vec<App> = [] }
+
+/// Opens nothing and notes what it was asked to. Any URL with a scheme opens, and any path can be
+/// revealed. No app is installed or running until [[Workspace.Memory.add_app]].
+pub layer Workspace.Memory: Workspace, WorkspaceLog {
+    let visits: std.sync.Shared<std.sync.Mutex<Visits>> = new_visits()
+    fn open_url(url: str) -> bool { has_scheme(url) && note_opened(visits, url) }
+    fn reveal(path: str) -> bool { !path.is_empty() && !path.contains("\0") && note_revealed(visits, path) }
+    fn app_path(bundle_id: str) -> Option<str> { installed(visits, bundle_id) }
+    fn running_apps() -> Vec<str> { app_names(visits) }
+    fn opened() -> Vec<str> { opened_so_far(visits) }
+    fn revealed() -> Vec<str> { revealed_so_far(visits) }
+    fn add_app(bundle_id: str, name: str) { install(visits, bundle_id, name) }
+}
+
+/// The URLs opened, oldest first.
+pub fn Workspace.Memory.opened() -> Vec<str> needs { WorkspaceLog } { WorkspaceLog.opened() }
+
+/// The paths shown in Finder, oldest first.
+pub fn Workspace.Memory.revealed() -> Vec<str> needs { WorkspaceLog } { WorkspaceLog.revealed() }
+
+/// Installs and starts a pretend app, at `/Applications/NAME.app`.
+pub fn Workspace.Memory.add_app(bundle_id: str, name: str) needs { WorkspaceLog } { WorkspaceLog.add_app(bundle_id, name) }
+
+/// A letter, then letters, digits, `+`, `-` or `.`, then a colon.
+priv fn has_scheme(url: str) -> bool {
+    if url.contains("\0") { return false }
+    let bytes = std.bytes.of_str(url)
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c == ':' { return i > 0 }
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let later = (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+        if !(letter || (i > 0 && later)) { return false }
+    }
+    false
+}
+
+priv fn new_visits() -> std.sync.Shared<std.sync.Mutex<Visits>> {
+    std.sync.Shared.new_mutex<Visits>(Visits {})
+}
+
+priv fn note_opened(visits: std.sync.Shared<std.sync.Mutex<Visits>>, url: str) -> bool {
+    std.sync.Shared.with_mutex(visits) { mut v =>
+        v.opened.push(url.clone())
+        true
+    }
+}
+
+priv fn note_revealed(visits: std.sync.Shared<std.sync.Mutex<Visits>>, path: str) -> bool {
+    std.sync.Shared.with_mutex(visits) { mut v =>
+        v.revealed.push(path.clone())
+        true
+    }
+}
+
+priv fn install(visits: std.sync.Shared<std.sync.Mutex<Visits>>, id: str, name: str) {
+    std.sync.Shared.with_mutex(visits) { mut v => v.apps.push(App { id: id.clone(), name: name.clone() }) }
+}
+
+priv fn installed(visits: std.sync.Shared<std.sync.Mutex<Visits>>, id: str) -> Option<str> {
+    std.sync.Shared.with_mutex(visits) { v =>
+        for a in v.apps {
+            if a.id == id { return .Some("/Applications/${a.name}.app") }
+        }
+        .None
+    }
+}
+
+priv fn app_names(visits: std.sync.Shared<std.sync.Mutex<Visits>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(visits) { v =>
+        let names: Vec<str> = []
+        for a in v.apps { names.push(a.name.clone()) }
+        names
+    }
+}
+
+priv fn opened_so_far(visits: std.sync.Shared<std.sync.Mutex<Visits>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(visits) { v => v.opened.clone() }
+}
+
+priv fn revealed_so_far(visits: std.sync.Shared<std.sync.Mutex<Visits>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(visits) { v => v.revealed.clone() }
+}

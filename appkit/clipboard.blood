@@ -1,0 +1,205 @@
+/// The clipboard: what Copy and Paste use.
+namespace appkit
+
+/// Writing replaces everything on the clipboard. `Clipboard.Live` is the one the user copies to,
+/// [[Clipboard.Named]] a pasteboard of your own, [[Clipboard.Memory]] a pretend one for tests.
+///
+/// A SwiftUI view that only lets the user copy some text can leave that to SwiftUI.
+pub service Clipboard {
+    /// The text on it, up to its first NUL. `None` if it holds no text.
+    fn text() -> Option<str>;
+    /// False if the system refuses.
+    fn set_text(text: str) -> bool;
+    /// The paths of the files on it.
+    fn files() -> Vec<str>;
+    /// Copies these files, to be pasted in Finder and elsewhere. False, changing nothing, without a
+    /// path or with one that is empty or holds a NUL. Relative paths count from the current folder.
+    fn set_files(paths: Vec<str>) -> bool;
+    /// The picture on it, as PNG bytes.
+    fn image() -> Option<Vec<u8>>;
+    /// False, changing nothing, unless `png` is a PNG.
+    fn set_image(png: [u8]) -> bool;
+    fn clear();
+    /// Goes up each time the contents are replaced, by any app. Compare two to spot a change.
+    fn change_count() -> i64;
+}
+
+pub layer Clipboard.Live: Clipboard needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn text() -> Option<str> { board_text(.General) }
+    fn set_text(text: str) -> bool { set_board_text(.General, text) }
+    fn files() -> Vec<str> { board_files(.General) }
+    fn set_files(paths: Vec<str>) -> bool { set_board_files(.General, paths) }
+    fn image() -> Option<Vec<u8>> { board_image(.General) }
+    fn set_image(png: [u8]) -> bool { set_board_image(.General, png) }
+    fn clear() { clear_board(.General) }
+    fn change_count() -> i64 { board_changes(.General) }
+}
+
+/// The pasteboard every process using `name` shares, apart from the user's clipboard. It lasts until
+/// the user logs out.
+pub layer Clipboard.Named(move name: str): Clipboard needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let board: Board = named_board(move name)
+    fn text() -> Option<str> { board_text(board) }
+    fn set_text(text: str) -> bool { set_board_text(board, text) }
+    fn files() -> Vec<str> { board_files(board) }
+    fn set_files(paths: Vec<str>) -> bool { set_board_files(board, paths) }
+    fn image() -> Option<Vec<u8>> { board_image(board) }
+    fn set_image(png: [u8]) -> bool { set_board_image(board, png) }
+    fn clear() { clear_board(board) }
+    fn change_count() -> i64 { board_changes(board) }
+}
+
+priv enum Board { General, Named(str) }
+
+priv fn named_board(move name: str) -> Board { .Named(name) }
+
+priv const PLAIN_TEXT: str = "public.utf8-plain-text"
+priv const FILE_URL: str = "public.file-url"
+priv const PNG: str = "public.png"
+priv const TIFF: str = "public.tiff"
+/// `NSBitmapImageFileTypePNG`
+priv const AS_PNG: u64 = 4
+
+priv fn handle(b: Board) -> objc.Id<objc.AnyObj> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    match b {
+        .General => Sys.general(Sys.board_class())
+        .Named(name) => with_ns(name) { ns => Sys.named(Sys.board_class(), ns) }
+    }
+}
+
+priv fn board_text(b: Board) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        string_of(board, PLAIN_TEXT)
+    }
+}
+
+/// What a pasteboard, or one item on it, holds as `kind`.
+priv fn string_of(source: objc.Id<objc.AnyObj>, kind: str) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    with_ns(kind) { k =>
+        let .Some(text) = Sys.string_for(source, k) else { return .None }
+        defer objc.end_autoreleased(move text)
+        .Some(foundation.from_ns(text))
+    }
+}
+
+priv fn set_board_text(b: Board, text: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let _ = Sys.clear(board)
+        with_ns(PLAIN_TEXT) { kind => with_ns(text) { s => Sys.set_string(board, s, kind) } }
+    }
+}
+
+priv fn board_files(b: Board) -> Vec<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let paths: Vec<str> = []
+        let .Some(items) = Sys.items(board) else { return paths }
+        defer objc.end_autoreleased(move items)
+        for i in 0..Sys.count(items) {
+            let item = Sys.at(items, i)
+            defer objc.end_autoreleased(move item)
+            let .Some(address) = string_of(item, FILE_URL) else { continue }
+            let parsed = with_ns(address) { s => Sys.url_from(Sys.url_class(), s) }
+            let .Some(url) = move parsed else { continue }
+            defer objc.end_autoreleased(move url)
+            paths.push(path_of(url))
+        }
+        paths
+    }
+}
+
+/// Whether [[Clipboard.set_files]] takes `paths`.
+priv fn are_paths(paths: Vec<str>) -> bool {
+    for p in paths {
+        if p.is_empty() || p.contains("\0") { return false }
+    }
+    !paths.is_empty()
+}
+
+priv fn set_board_files(b: Board, paths: Vec<str>) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if !are_paths(paths) { return false }
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let urls = Sys.array(Sys.array_class())
+        defer objc.end_autoreleased(move urls)
+        for p in paths {
+            with_ns(p) { s =>
+                let url = Sys.file_url(Sys.url_class(), s)
+                Sys.add(urls, url)
+                objc.end_autoreleased(move url)
+            }
+        }
+        let _ = Sys.clear(board)
+        Sys.write_objects(board, urls)
+    }
+}
+
+priv fn bytes_of(data: objc.Id<objc.AnyObj>) -> Vec<u8> needs { Sys } {
+    let len = Sys.length(data)
+    let out: Vec<u8> = Vec.filled(len, 0)
+    if len > 0 { Sys.copy_bytes(data, mut out, len) }
+    out
+}
+
+/// Many apps copy pictures only as TIFF, so that is turned into PNG.
+priv fn board_image(b: Board) -> Option<Vec<u8>> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let png = with_ns(PNG) { kind => Sys.data_for(board, kind) }
+        if move png is .Some(data) {
+            defer objc.end_autoreleased(move data)
+            return .Some(bytes_of(data))
+        }
+        let tiff = with_ns(TIFF) { kind => Sys.data_for(board, kind) }
+        let .Some(data) = move tiff else { return .None }
+        defer objc.end_autoreleased(move data)
+        let .Some(rep) = Sys.image_rep(Sys.bitmap_class(), data) else { return .None }
+        defer objc.end_autoreleased(move rep)
+        let none = Sys.dictionary(Sys.dictionary_class())
+        defer objc.end_autoreleased(move none)
+        let .Some(encoded) = Sys.encode(rep, AS_PNG, none) else { return .None }
+        defer objc.end_autoreleased(move encoded)
+        .Some(bytes_of(encoded))
+    }
+}
+
+/// Whether `bytes` start the way every PNG does.
+priv fn is_png(bytes: [u8]) -> bool {
+    let magic: [u8; 8] = b"\x89PNG\r\n\x1a\n"
+    bytes.len() >= 8 && std.slice.eq(bytes[..8], magic)
+}
+
+priv fn set_board_image(b: Board, png: [u8]) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if !is_png(png) { return false }
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let data = Sys.new_data(Sys.data_class(), png, png.len())
+        defer objc.end_autoreleased(move data)
+        let _ = Sys.clear(board)
+        with_ns(PNG) { kind => Sys.set_data(board, data, kind) }
+    }
+}
+
+priv fn clear_board(b: Board) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        let _ = Sys.clear(board)
+    }
+}
+
+priv fn board_changes(b: Board) -> i64 needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(b)
+        defer objc.end_autoreleased(move board)
+        Sys.change_count(board)
+    }
+}

@@ -1,0 +1,39 @@
+/// `Dialogs.Live` shows windows, so only its refusal off the main thread is tested; see
+/// `thread_tests.blood`.
+namespace appkit
+
+test "the stand-in answers each dialog in turn and says what was asked" {
+    provide { Dialogs.Stub([.Click("Delete"), .Type("Ada"), .Pick(["/a", "/b"]), .SaveAs("/tmp/r.txt")]) } {
+        assert Dialogs.alert(title: "Delete it?", buttons: ["Keep", "Delete"]) == .Some(1)
+        assert (Dialogs.ask_text(title: "Your name?") ?? "") == "Ada"
+        assert (Dialogs.choose_files(multiple: true) ?? []) == ["/a", "/b"]
+        assert (Dialogs.choose_save_path(name: "r.txt") ?? "") == "/tmp/r.txt"
+        assert Dialogs.Stub.asked() == ["alert: Delete it?", "ask_text: Your name?", "choose_files", "choose_save_path: r.txt"]
+    }
+}
+
+test "the stand-in can cancel each dialog" {
+    provide { Dialogs.Stub([.Cancel, .Cancel, .Cancel, .Cancel, .Cancel, .Click("OK")]) } {
+        assert Dialogs.alert(title: "a", buttons: ["Delete", "Cancel"]) == .Some(1)
+        assert Dialogs.alert(title: "b", buttons: ["Yes", "No"]) is .None
+        assert Dialogs.ask_text(title: "c") is .None
+        assert Dialogs.choose_files(multiple: false) is .None
+        assert Dialogs.choose_save_path(name: "") is .None
+        assert Dialogs.alert(title: "d") == .Some(0)
+        assert Dialogs.Stub.asked().len() == 6
+    }
+}
+
+test "an answer no real dialog could give is not accepted" {
+    let alert = Alert { title: "t", buttons: ["Yes", "No"] }
+    assert fit_alert(.Click("Maybe"), alert) is .None
+    assert fit_alert(.Type("Yes"), alert) is .None
+    assert fit_alert(.Click("OK"), alert) is .None
+    assert fit_text(.Click("OK")) is .None
+    let one = FileChoice {}
+    assert fit_files(.Pick([]), one) is .None
+    assert fit_files(.Pick(["/a", "/b"]), one) is .None
+    assert fit_files(.SaveAs("/a"), one) is .None
+    assert fit_save_path(.SaveAs("")) is .None
+    assert fit_save_path(.Pick(["/a"])) is .None
+}

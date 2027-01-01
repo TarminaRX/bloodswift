@@ -1,0 +1,55 @@
+/// A pretend clipboard, for tests.
+namespace appkit
+
+priv struct Held {
+    text: Option<str> = .None
+    files: Vec<str> = []
+    image: Option<Vec<u8>> = .None
+    changes: i64 = 0
+}
+
+/// Starts empty and touches nothing outside the test. Fill it with `set_text` and friends to stand
+/// in for what the user copied.
+pub layer Clipboard.Memory: Clipboard {
+    let held: std.sync.Shared<std.sync.Mutex<Held>> = new_held()
+    fn text() -> Option<str> { held_text(held) }
+    fn set_text(text: str) -> bool { replace(held, .Some(text.clone()), [], .None) }
+    fn files() -> Vec<str> { held_files(held) }
+    fn set_files(paths: Vec<str>) -> bool { are_paths(paths) && replace(held, .None, paths.clone(), .None) }
+    fn image() -> Option<Vec<u8>> { held_image(held) }
+    fn set_image(png: [u8]) -> bool { is_png(png) && replace(held, .None, [], .Some(png.to_vec())) }
+    fn clear() { let _ = replace(held, .None, [], .None) }
+    fn change_count() -> i64 { held_changes(held) }
+}
+
+priv fn new_held() -> std.sync.Shared<std.sync.Mutex<Held>> {
+    std.sync.Shared.new_mutex<Held>(Held {})
+}
+
+priv fn replace(held: std.sync.Shared<std.sync.Mutex<Held>>, move text: Option<str>, move files: Vec<str>, move image: Option<Vec<u8>>) -> bool {
+    std.sync.Shared.with_mutex(held) { mut h =>
+        h.text = text.clone()
+        h.files = files.clone()
+        h.image = image.clone()
+        h.changes += 1
+        true
+    }
+}
+
+priv fn held_text(held: std.sync.Shared<std.sync.Mutex<Held>>) -> Option<str> {
+    let text: Option<str> = std.sync.Shared.with_mutex(held) { h => h.text.clone() }
+    let .Some(whole) = text else { return .None }
+    .Some(std.text.split(whole, "\0")[0].clone())
+}
+
+priv fn held_files(held: std.sync.Shared<std.sync.Mutex<Held>>) -> Vec<str> {
+    std.sync.Shared.with_mutex(held) { h => h.files.clone() }
+}
+
+priv fn held_image(held: std.sync.Shared<std.sync.Mutex<Held>>) -> Option<Vec<u8>> {
+    std.sync.Shared.with_mutex(held) { h => h.image.clone() }
+}
+
+priv fn held_changes(held: std.sync.Shared<std.sync.Mutex<Held>>) -> i64 {
+    std.sync.Shared.with_mutex(held) { h => h.changes }
+}
