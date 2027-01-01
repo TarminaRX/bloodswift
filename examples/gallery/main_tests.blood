@@ -1,0 +1,63 @@
+/// Every control, used as a user would use it.
+namespace gallery
+
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start(), update) }
+
+test "text fields show what Blood holds" {
+    let ui = app()
+    assert ui.sees("Type your name") && ui.sees("2 lines")
+    ui.type("Name", "Ada")
+    ui.type("Password", "pässword")
+    ui.type("Notes", "one\ntwo\nthree")
+    assert ui.sees("Hello, Ada") && ui.sees("9 bytes, kept in Blood") && ui.sees("3 lines")
+}
+
+test "choices and buttons" {
+    let ui = app()
+    ui.toggle("Sound")
+    ui.pick("Flavour", "Pistachio")
+    ui.pick("Size", "Large")
+    assert ui.sees("Large Pistachio, sound off")
+    ui.increase("Scoops: 2")
+    ui.drag("Level", 0.75)
+    assert ui.sees("Scoops: 3") && ui.sees("Level 75%")
+    assert !ui.enabled("Reset")
+    ui.click("Click me")
+    ui.click("Prominent")
+    ui.click("Like")
+    assert ui.sees("Clicks: 3")
+    ui.click("Reset")
+    assert ui.sees("Clicks: 0") && !ui.enabled("Reset")
+}
+
+test "the sidebar's pages, and a list that reorders" {
+    let ui = app()
+    ui.click("Styles")
+    assert ui.sees("Large title") && !ui.has("Name")
+    ui.click("Layout")
+    ui.click("Add")
+    ui.click("Reverse")
+    ui.click("Delete Bread")
+    ui.click("Item 4 > Delete Item 4")
+    assert ui.state.entries.len() == 2 && ui.state.entries[0].title == "Coffee" && ui.state.entries[1].title == "Apples"
+    ui.click("Controls")
+    assert ui.sees("Type your name")
+}
+
+test "random users find every control in order" {
+    app().fuzz([
+        swiftui.testing.rule("the scoops and level stay in range", { ui =>
+            ui.state.count >= 0.0 && ui.state.count <= 5.0 && ui.state.level >= 0.0 && ui.state.level <= 1.0
+        }),
+        swiftui.testing.rule("the choices stay ones that exist", { ui => ui.state.flavour < 3 && ui.state.size < 3 }),
+        swiftui.testing.rule("each entry keeps its own key", { ui =>
+            let good = true
+            for i in 0..ui.state.entries.len() {
+                for j in 0..i { if ui.state.entries[i].key == ui.state.entries[j].key { good = false } }
+            }
+            good
+        }),
+    ], .{ runs: 100 })
+}

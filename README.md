@@ -14,6 +14,7 @@ Blood is pre-alpha, and so is this.
 | Package | What it does | iPhone |
 |---|---|---|
 | [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
+| [`testing/`](testing) | `swiftui.testing`: tests with no window, random users, model checking | tests only |
 | [`foundation/`](foundation) | Saved settings, system info, bundle, locale, dates, standard folders | yes |
 | [`security/`](security) | Keychain passwords and tokens | yes |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |

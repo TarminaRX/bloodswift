@@ -1,0 +1,160 @@
+/// A small app with one of everything, for the kit's own tests.
+namespace swiftui.testing
+
+pub struct Form {
+    name: str
+    secret: str
+    notes: str
+    on: bool
+    size: f64
+    count: f64
+    flavour: u64
+    tab: Option<u64>
+    timer: u64
+    ticks: u64
+    status: str
+    parts: Vec<str>
+    socket: u64
+    talk: Vec<str>
+    job: str
+}
+
+@derive(swiftui.Message, Show)
+@swiftui.Message(perform: double)
+pub enum Do {
+    Name(str)
+    Secret(str)
+    Notes(str)
+    Flip
+    Size(f64)
+    Count(f64)
+    Flavour(u64)
+    Tab(Option<u64>)
+    Start
+    Stop
+    Tick
+    Get(str)
+    Got(swiftui.Response)
+    Listen
+    Heard(swiftui.Response)
+    Connect
+    Said(swiftui.SocketEvent)
+    Say
+    Work
+    Double(u64)
+    Worked(u64)
+}
+
+priv fn double(move msg: Do) -> Do from {} {
+    match move msg {
+        .Double(n) => .Worked(n * 2)
+        other => other
+    }
+}
+
+priv fn blank() -> Form {
+    Form {
+        name: "", secret: "", notes: "", on: false, size: 10.0, count: 0.0, flavour: 0, tab: .Some(0), timer: 0,
+        ticks: 0, status: "", parts: [], socket: 0, talk: [], job: "",
+    }
+}
+
+priv fn change(mut s: Form, move msg: Do, mut cmds: swiftui.Cmds<Do>) {
+    match move msg {
+        // Keeps no leading space: a user typing "a b" must still get their space in the middle.
+        .Name(t) => s.name = t.trim_start().clone()
+        .Secret(t) => s.secret = t
+        .Notes(t) => s.notes = t
+        .Flip => s.on = !s.on
+        .Size(v) => s.size = v
+        .Count(v) => s.count = v
+        .Flavour(i) => s.flavour = i
+        .Tab(t) => s.tab = t
+        .Start => {
+            cmds.cancel(s.timer)
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Stop => {
+            cmds.cancel(s.timer)
+            s.timer = 0
+        }
+        .Tick => {
+            s.ticks += 1
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Get(url) => {
+            let _ = cmds.fetch(swiftui.HttpRequest { url, method: "POST", body: std.bytes.of_str(s.name), progress: true }, .Got(.Pending))
+        }
+        .Got(r) => s.status = match move r {
+            .Reply(r) => "${r.status} ${r.text()} ${r.header("x-note") ?? "-"}"
+            .Failed(why) => "failed: $why"
+            .Progress { received, .. } => "$received bytes"
+            _ => "?"
+        }
+        .Listen => {
+            let _ = cmds.fetch(swiftui.HttpRequest { url: "https://a.test/events", stream: true }, .Heard(.Pending))
+        }
+        .Heard(r) => s.parts.push(match move r {
+            .Part(bytes) => std.text.from_utf8_lossy(bytes)
+            .Reply(r) => "end ${r.status} ${r.text()}"
+            .Failed(why) => "failed $why"
+            _ => "?"
+        })
+        .Connect => s.socket = cmds.connect(swiftui.SocketRequest { url: "wss://a.test/chat", reconnect: true }, .Said(.Pending))
+        .Said(e) => s.talk.push(match move e {
+            .Opened => "open"
+            .Text(t) => "< $t"
+            .Lost { why, .. } => "lost $why"
+            .Closed { code, .. } => "closed $code"
+            .Failed(why) => "failed $why"
+            _ => "?"
+        })
+        .Say => { let _ = cmds.send(s.socket, s.name) }
+        .Work => {
+            s.job = "working"
+            let _ = cmds.run(.Double(21))
+        }
+        .Double(_) => ()
+        .Worked(n) => s.job = "got $n"
+    }
+}
+
+priv fn show(s: Form) -> swiftui.View<Do> {
+    let pages: Vec<swiftui.View<Do>> = [
+        .Section("Text", [
+            .Field("Name", s.name.clone(), { move t => .Name(t) }),
+            .SecureField("Password", s.secret.clone(), { move t => .Secret(t) }),
+            .Styled(.TextEditor(s.notes.clone(), { move t => .Notes(t) }), [.Label("Notes"), .Disabled(!s.on)]),
+        ]),
+        .Section("Choices", [
+            .Toggle("Sound", s.on, .Flip),
+            .Row([.Text("Size"), .Styled(.Slider(s.size, .{ min: 10.0, max: 30.0, step: 5.0 }, { v => .Size(v) }), [.Label("Size")])]),
+            .Stepper("Scoops", s.count, .{ min: 0.0, max: 2.0 }, { v => .Count(v) }),
+            .Picker("Flavour", ["Vanilla", "Chocolate"], s.flavour, { i => .Flavour(i) }),
+        ]),
+        .Section("Timer", [
+            .Row([.Text("${s.ticks} seconds"), .Button("Start", .Start), .Button("Stop", .Stop)]),
+        ]),
+        .Section("Server", [
+            .Row([.Button("Get", .Get("https://a.test/one")), .Button("Get two", .Get("https://a.test/two"))]),
+            .Text(s.status.clone()),
+        ]),
+        .Section("Stream", [.Button("Listen", .Listen), .Text(std.text.join(s.parts, "\n"))]),
+        .Section("Socket", [
+            .Button("Connect", .Connect),
+            .Styled(.Button("Send", .Say), [.Disabled(s.socket == 0)]),
+            .Text(std.text.join(s.talk, "\n")),
+        ]),
+        .Section("Job", [.Button("Work", .Work), .Text(s.job.clone())]),
+    ]
+    .Split(
+        [.{ title: "Main" }, .{ title: "Other" }],
+        s.tab,
+        { move t => .Tab(t) },
+        if s.tab == .Some(1) { .Text("Nothing here") } else { .Form(move pages) },
+    )
+}
+
+impl App<Do> for Form { fn draw(s: Form) -> swiftui.View<Do> { show(s) } }
+
+priv fn fresh() -> Ui<Form, Do> { open(blank(), change) }

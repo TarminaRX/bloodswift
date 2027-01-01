@@ -1,0 +1,69 @@
+/// An `update` that needs a service, tested with a stand-in that remembers.
+namespace swiftui.testing
+
+service Shelf {
+    fn put(title: str)
+    fn count() -> u64
+}
+
+layer Shelf.Memory: Shelf {
+    // A layer can't change its own `let`, so what changes sits in a cell.
+    let kept: std.cell.Cell<u64> = std.cell.Cell.new(0)
+
+    fn put(_title: str) { kept.set(kept.get() + 1) }
+
+    fn count() -> u64 { kept.get() }
+}
+
+pub struct Desk { title: str, saved: u64 }
+
+@derive(swiftui.Message, Show)
+pub enum Stamp {
+    Title(str)
+    Save
+}
+
+priv fn stamp(mut s: Desk, move msg: Stamp, mut _cmds: swiftui.Cmds<Stamp>) needs { Shelf } {
+    match move msg {
+        .Title(t) => s.title = t
+        .Save => {
+            if s.title.is_empty() { return }
+            Shelf.put(s.title)
+            s.saved = Shelf.count()
+            s.title = ""
+        }
+    }
+}
+
+priv fn face(s: Desk) -> swiftui.View<Stamp> {
+    .Column([.Field("Title", s.title.clone(), { move t => .Title(t) }), .Button("Save", .Save), .Text("${s.saved} saved")])
+}
+
+impl App<Stamp> for Desk { fn draw(s: Desk) -> swiftui.View<Stamp> { face(s) } }
+
+test "the test hands update over, and the stand-in keeps what it was given" {
+    provide { Shelf.Memory } {
+        let ui = hosted<Desk, Stamp>(Desk { title: "", saved: 0 })
+        ui.act(.Type("Title", "one"), stamp)
+        ui.act(.Click("Save"), stamp)
+        ui.act(.Type("Title", "two"), stamp)
+        ui.act(.Click("Save"), stamp)
+        assert ui.sees("2 saved") && Shelf.count() == 2
+    }
+}
+
+test "random users reach it too" {
+    provide { Shelf.Memory } {
+        let ui = hosted<Desk, Stamp>(Desk { title: "", saved: 0 })
+        let found = ui.try_fuzz([rule("fewer than three saves", { ui => ui.state.saved < 3 })], stamp)
+        let .Some(f) = found else { assert false }
+        // The stand-in kept the saves of earlier users, as `fuzz_with` warns.
+        assert f.rule == "fewer than three saves" && Shelf.count() >= 3
+    }
+}
+
+test "a hosted app can't use the methods that need a kept update" {
+    let ui = hosted<Desk, Stamp>(Desk { title: "", saved: 0 })
+    let .Err(.GaveUp(why)) = ui.try_prove([], { _s, _ids => "" }) else { assert false }
+    assert why == "the checker keeps `update`, so it takes an app from `open`, not `hosted`"
+}

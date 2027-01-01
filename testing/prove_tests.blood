@@ -1,0 +1,95 @@
+namespace swiftui.testing
+
+/// A search box: one lookup at a time, with a timer to pause before it looks. `careless` forgets to
+/// cancel what it started.
+pub struct Find {
+    careless: bool
+    query: str
+    wait: u64
+    fetch: u64
+    asked_for: str
+    result: str
+}
+
+@derive(swiftui.Message, Show)
+pub enum Seek {
+    Query(str)
+    Pause
+    Found(str, swiftui.Response)
+}
+
+priv fn seek(mut s: Find, move msg: Seek, mut cmds: swiftui.Cmds<Seek>) {
+    match move msg {
+        .Query(text) => {
+            s.query = text
+            cmds.cancel(s.wait)
+            s.wait = cmds.after(300, .Pause)
+        }
+        .Pause => {
+            s.wait = 0
+            if !s.careless { cmds.cancel(s.fetch) }
+            s.asked_for = s.query.clone()
+            s.fetch = cmds.get("https://a.test/?q=${s.query}", .Found(s.query.clone(), .Pending))
+        }
+        .Found(query, r) => {
+            s.fetch = 0
+            if r is .Reply(_) { s.result = query }
+        }
+    }
+}
+
+priv fn looks(s: Find) -> swiftui.View<Seek> {
+    .Column([.Field("Search", s.query.clone(), { move t => .Query(t) }), .Text("Results for ${s.result}")])
+}
+
+impl App<Seek> for Find { fn draw(s: Find) -> swiftui.View<Seek> { looks(s) } }
+
+priv fn searching(careless: bool) -> Ui<Find, Seek> {
+    open(Find { careless, query: "", wait: 0, fetch: 0, asked_for: "", result: "" }, seek)
+}
+
+priv fn place(s: Find, ids: Ids) -> str {
+    "${ids.place(s.wait)} ${ids.place(s.fetch)} [${s.query}] [${s.asked_for}] [${s.result}]"
+}
+
+priv fn once() -> Vec<Rule<Find, Seek>> {
+    [rule("one lookup in flight at a time", { ui => ui.waiting().len() <= 1 })]
+}
+
+test "typing then waiting looks it up, careless or not" {
+    for careless in [false, true] {
+        let ui = searching(careless)
+        ui.type("Search", "ab")
+        ui.advance(300)
+        ui.reply("q=ab", "")
+        assert ui.sees("Results for ab") && ui.waiting().is_empty()
+    }
+}
+
+test "the checker finds the lookup that wasn't cancelled" {
+    let words: Vec<str> = ["a", "b"]
+    let .Err(.Broken(f)) = searching(true).try_prove(once(), place, .{ words }) else { assert false }
+    assert f.actions.len() == 4
+    assert f.steps == ["type \"a\" into \"Search\"", "the timer with 300 ms left goes off", "type \"b\" into \"Search\"", "the timer with 300 ms left goes off"]
+    assert f.report().contains("after 4 steps (no shorter way breaks it):")
+    // What it found happens for real.
+    let ui = searching(true)
+    ui.replay(f.actions.clone())
+    assert ui.waiting().len() == 2
+}
+
+test "and proves the careful one" {
+    searching(false).prove(once(), place)
+    let .Ok(done) = searching(false).try_prove(once(), place) else { assert false }
+    assert done.complete && done.states > 10
+}
+
+test "a depth limit says it didn't look everywhere" {
+    let .Ok(done) = searching(false).try_prove(once(), place, .{ depth: .Some(2) }) else { assert false }
+    assert !done.complete && done.depth == 2
+}
+
+test "a key that keeps too much is given up on, and says so" {
+    let .Err(.GaveUp(why)) = searching(false).try_prove(once(), place, .{ states: 5 }) else { assert false }
+    assert why == "more than 5 states. Make the key coarser, or set a depth"
+}

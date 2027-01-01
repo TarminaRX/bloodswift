@@ -1,0 +1,553 @@
+/// Making things happen: what a user does, and what the clock and the network do.
+namespace swiftui.testing
+
+/// Runs `update` for `msg`, then takes up the commands it made.
+fn Ui.turn<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    move msg: M,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    update(mut ui.state, move msg, mut ui.cmds)
+    ui.collect()
+}
+
+fn Ui.collect<S, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) {
+    let requests = ui.cmds.take_requests()
+    for r in move requests {
+        let kind = r.kind.clone()
+        match kind {
+            "send" => ui.sent.push(Sent { url: ui.url_of(r.id), text: r.text.clone() })
+            "sendBytes" => ui.sent.push(Sent { url: ui.url_of(r.id), text: r.body.clone() })
+            "cancel" => ui.drop_command(r.id)
+            "after" | "run" | "fetch" | "connect" => {
+                if kind == "fetch" || kind == "connect" {
+                    let body: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(r.body), .Standard) ?? []
+                    ui.asked.push(Asked {
+                        url: r.url.clone(), method: r.method.clone(), headers: r.headers.clone(),
+                        body: std.text.from_utf8_lossy(body), save_to: r.save_to.clone(),
+                        stream: r.stream == .Some(true), progress: r.progress == .Some(true),
+                    })
+                }
+                // The job's message leaves its box at once, so that a copy of the app can run it too.
+                let job: Option<M> = if kind == "run" { .Some(std.hot.box_into_inner<M>(r.job)) } else { .None }
+                let due = ui.now + r.ms
+                ui.pending.push(Pending { request: r, due, job, open: false, lost: false })
+            }
+            // Something newer than this kit: nothing waits on it.
+            _ => ()
+        }
+    }
+}
+
+fn Ui.url_of<S, M>(ui: Ui<S, M>, id: u64) -> str {
+    for p in ui.pending {
+        if p.request.id == id { return p.request.url.clone() }
+    }
+    ""
+}
+
+fn Ui.drop_command<S, M: std.Clone>(mut ui: Ui<S, M>, id: u64) {
+    ui.pending = ui.pending.filter { p => p.request.id != id }
+}
+
+/// Delivers news of a command to the app, as Swift would.
+fn Ui.deliver<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    d: swiftui.Delivery,
+    bytes: [u8],
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    if d.kind.is_empty() || d.kind == "closed" { ui.drop_command(d.id) }
+    let .Some(m) = ui.cmds.deliver<M>(d, bytes) else { return }
+    ui.turn(move m, update)
+}
+
+fn Ui.fire<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    at: u64,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    ui.now = std.num.max(ui.now, ui.pending[at].due)
+    let d = swiftui.Delivery { id: ui.pending[at].request.id }
+    ui.deliver(d, [], update)
+}
+
+fn Ui.finish<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    at: u64,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    let id = ui.pending[at].request.id
+    let .Some(input) = ui.pending[at].job.clone() else { return }
+    let done: M = match ui.work {
+        .Some(work) => {
+            let f = work.clone()
+            f(move input)
+        }
+        .None => swiftui.Message.perform<M>(move input)
+    }
+    let d = swiftui.Delivery { id, job: std.hot.box_new_shared<M>(move done) }
+    ui.deliver(d, [], update)
+}
+
+/// The places in `pending` of one kind of command.
+fn Ui.places<S, M>(ui: Ui<S, M>, kind: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..ui.pending.len() {
+        if ui.pending[i].request.kind == kind { out.push(i) }
+    }
+    out
+}
+
+/// Lets `ms` pass: each timer that comes due goes off in turn, including ones set on the way.
+fn Ui.pass<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    ms: u64,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let until = ui.now + ms
+    for _ in 0..10000 {
+        let next: Option<u64> = .None
+        for i in ui.places("after") {
+            if ui.pending[i].due <= until && (next.is_none() || ui.pending[i].due < ui.pending[next ?? 0].due) { next = .Some(i) }
+        }
+        let .Some(at) = next else {
+            ui.now = until
+            return .None
+        }
+        ui.fire(at, update)
+        if ui.settle_jobs(update) is .Some(why) { return .Some(why) }
+    }
+    .Some("timers went off 10000 times in $ms ms")
+}
+
+/// Finishes the jobs asked for, unless they are held.
+fn Ui.settle_jobs<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    if ui.held { return .None }
+    for _ in 0..1000 {
+        let jobs = ui.places("run")
+        if jobs.is_empty() { return .None }
+        ui.finish(jobs[0], update)
+    }
+    .Some("background jobs kept starting new ones, 1000 in a row")
+}
+
+/// Sends the event a control would. The message comes from the view as it is now.
+fn Ui.event<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    id: u64,
+    text: str,
+    value: f64,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    let at: u64 = 0
+    let .Some(m) = swiftui.message<M>(move App.draw(ui.state), swiftui.Event { id, text: text.clone(), value }, mut at) else { return }
+    ui.turn(move m, update)
+}
+
+/// Replaces what the field holds with `text`, a keystroke at a time, as a user's typing arrives.
+fn Ui.keys<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    name: str,
+    text: str,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let strokes: Vec<str> = []
+    for c in std.text.chars(text) {
+        let one = ""
+        one.push_char(c)
+        strokes.push(one)
+    }
+    // Deleting is one keystroke: everything is selected.
+    let erase = strokes.is_empty()
+    if erase { strokes.push("") }
+    for i in 0..strokes.len() {
+        let page = ui.page()
+        let found = match page.usable(name, [Role.Field]) {
+            .Ok(at) => at
+            .Err(why) => return .Some(if i == 0 { why } else { "after typing ${i} characters, $why" })
+        }
+        let now = page.controls[found].text.clone()
+        // The first key replaces the selection; the rest go at the end of what the app shows.
+        let next = if i == 0 { strokes[0].clone() } else { "$now${strokes[i]}" }
+        // SwiftUI says nothing when the text doesn't change.
+        if next != now { ui.event(page.controls[found].id, next, 0.0, update) }
+    }
+    .None
+}
+
+/// The place in `pending` of the request or socket `url` means.
+fn Ui.heard<S, M>(ui: Ui<S, M>, url: str, skip: u64) -> std.Result<u64, str> {
+    let exact: Vec<u64> = []
+    let partly: Vec<u64> = []
+    for i in 0..ui.pending.len() {
+        let kind = ui.pending[i].request.kind.clone()
+        if kind != "fetch" && kind != "connect" { continue }
+        if ui.pending[i].request.url == url { exact.push(i) }
+        if ui.pending[i].request.url.contains(url) { partly.push(i) }
+    }
+    if exact.is_empty() {
+        for i in partly {
+            if ui.pending[i].request.url != ui.pending[partly[0]].request.url {
+                return .Err("\"$url\" could be several of the URLs the app is waiting for")
+            }
+        }
+    }
+    let found = if exact.is_empty() { partly } else { exact }
+    if skip < found.len() { return .Ok(found[skip]) }
+    .Err(if url.is_empty() { "the app is not waiting for any server" } else { "the app is not waiting for \"$url\"" })
+}
+
+/// Delivers `news` for the command at `at`, if a server could send it now.
+fn Ui.hear<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    at: u64,
+    news: News,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let r = ui.pending[at].request.clone()
+    let (id, url) = (r.id, r.url.clone())
+    let socket = r.kind == "connect"
+    let (open, lost) = (ui.pending[at].open, ui.pending[at].lost)
+    let not_http = "$url is a socket: answer it with opened, text, lost, closed or fail"
+    let not_socket = "$url is a request, not a socket"
+    match news {
+        .Reply(status, body, headers) => {
+            if socket { return .Some(not_http) }
+            let ok = status >= 200 && status < 300
+            let bytes = std.bytes.of_str(body)
+            let stream = r.stream == .Some(true)
+            if stream && ok && !body.is_empty() { ui.deliver(swiftui.Delivery { id, kind: "part" }, bytes, update) }
+            // A streamed or saved body isn't handed over, and the app may have hung up on the part.
+            if ui.url_of(id).is_empty() { return .None }
+            let kept: [u8] = if ok && (stream || !r.save_to.is_empty()) { bytes[0..0] } else { bytes[..] }
+            ui.deliver(swiftui.Delivery { id, status, headers: headers.clone() }, kept, update)
+        }
+        .Failed(why) => {
+            let error = if why.is_empty() { "failed" } else { why.clone() }
+            ui.deliver(swiftui.Delivery { id, error }, [], update)
+        }
+        .Progress(got, total) => {
+            if socket { return .Some(not_http) }
+            if r.progress != .Some(true) { return .Some("the request to $url didn't ask for progress") }
+            ui.deliver(swiftui.Delivery { id, kind: "progress", received: got, total }, [], update)
+        }
+        .Part(text) => {
+            if socket { return .Some(not_http) }
+            if r.stream != .Some(true) { return .Some("the request to $url didn't ask to stream") }
+            ui.deliver(swiftui.Delivery { id, kind: "part" }, std.bytes.of_str(text), update)
+        }
+        .Opened => {
+            if !socket { return .Some(not_socket) }
+            if open { return .Some("the socket to $url is already open") }
+            ui.pending[at].open = true
+            ui.pending[at].lost = false
+            ui.deliver(swiftui.Delivery { id, kind: "open" }, [], update)
+        }
+        .Text(text) => {
+            if !socket { return .Some(not_socket) }
+            if !open { return .Some("the socket to $url isn't open") }
+            ui.deliver(swiftui.Delivery { id, kind: "text" }, std.bytes.of_str(text), update)
+        }
+        .Lost(why) => {
+            if !socket { return .Some(not_socket) }
+            if r.reconnect != .Some(true) { return .Some("$url doesn't reconnect, so losing it is a failure: use fail") }
+            if lost { return .Some("the socket to $url is already lost") }
+            ui.pending[at].open = false
+            ui.pending[at].lost = true
+            ui.deliver(swiftui.Delivery { id, kind: "lost", error: why.clone(), retry_ms: 1000 }, [], update)
+        }
+        .Closed(code, reason) => {
+            if !socket { return .Some(not_socket) }
+            if !open { return .Some("the socket to $url isn't open") }
+            ui.deliver(swiftui.Delivery { id, kind: "closed", status: code, error: reason.clone() }, [], update)
+        }
+    }
+    .None
+}
+
+/// Does `action`, or says why a user couldn't.
+fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    action: Action,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    ui.before = ui.state.clone()
+    let failed: Option<str> = match action {
+        .Click(name) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Press, Role.Toggle, Role.Tab]) {
+                .Ok(i) => {
+                    // A click on the selected tab changes nothing.
+                    let tab = page.controls[i].role == .Tab
+                    if !(tab && page.controls[i].on) {
+                        ui.event(page.controls[i].id, "", if tab { page.controls[i].tab.to_f64() } else { 0.0 }, update)
+                    }
+                    .None
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Toggle(name) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Toggle]) {
+                .Ok(i) => {
+                    ui.event(page.controls[i].id, "", 0.0, update)
+                    .None
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Type(name, text) => ui.keys(name, text, update)
+        .Pick(name, choice) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Picker]) {
+                .Ok(i) => {
+                    let at: Option<u64> = .None
+                    for j in 0..page.controls[i].options.len() {
+                        if page.controls[i].options[j] == choice && at.is_none() { at = .Some(j) }
+                    }
+                    match at {
+                        .Some(j) => {
+                            if page.controls[i].value != j.to_f64() { ui.event(page.controls[i].id, "", j.to_f64(), update) }
+                            .None
+                        }
+                        .None => .Some("\"$name\" has no choice \"$choice\"; it has ${std.text.join(page.controls[i].options, ", ")}")
+                    }
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Drag(name, to) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Slider]) {
+                .Ok(i) => {
+                    let (low, high, step) = (page.controls[i].args[0], page.controls[i].args[1], page.controls[i].args[2])
+                    if !(to >= low && to <= high) {
+                        .Some("the slider \"$name\" goes from ${number(low)} to ${number(high)}, not to ${number(to)}")
+                    } else {
+                        // A stepped slider stops only on its steps.
+                        let value = if step > 0.0 && step <= high - low {
+                            low + ((to - low) / step + 0.5).to_u64().to_f64() * step
+                        } else { to }
+                        if value > high { value -= step }
+                        if value != page.controls[i].value { ui.event(page.controls[i].id, "", value, update) }
+                        .None
+                    }
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Increase(name) => ui.nudge(name, true, update)
+        .Decrease(name) => ui.nudge(name, false, update)
+        .Back => {
+            let page = ui.page()
+            let open: Option<u64> = .None
+            for c in page.controls {
+                if c.role == .Tab && c.on { open = .Some(c.id) }
+            }
+            match open {
+                .Some(id) => {
+                    ui.event(id, "", 0.0 - 1.0, update)
+                    .None
+                }
+                .None => .Some("there is no page to go back from")
+            }
+        }
+        .Wait(ms) => ui.pass(ms, update)
+        .Fire(n) => {
+            let timers = ui.places("after")
+            if n < timers.len() {
+                ui.fire(timers[n], update)
+                .None
+            } else { .Some("there is no such timer waiting") }
+        }
+        .Finish(n) => {
+            let jobs = ui.places("run")
+            if n < jobs.len() {
+                ui.finish(jobs[n], update)
+                .None
+            } else { .Some("there is no such background job waiting") }
+        }
+        .Hear(url, skip, news) => match ui.heard(url, skip) {
+            .Ok(at) => ui.hear(at, news, update)
+            .Err(why) => .Some(why)
+        }
+    }
+    if failed.is_some() { return failed }
+    ui.settle_jobs(update)
+}
+
+fn Ui.nudge<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    name: str,
+    up: bool,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let page = ui.page()
+    match page.usable(name, [Role.Stepper]) {
+        .Ok(i) => {
+            let (low, high) = (page.controls[i].args[0], page.controls[i].args[1])
+            let step = if page.controls[i].args[2] > 0.0 { page.controls[i].args[2] } else { 1.0 }
+            let now = page.controls[i].value
+            let next = if up { std.num.min(now + step, high) } else { std.num.max(now - step, low) }
+            if next == now { return .Some("the stepper \"$name\" is already at its ${if up { "largest" } else { "smallest" }}") }
+            ui.event(page.controls[i].id, "", next, update)
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+}
+
+// What a test calls.
+
+/// Does `action`, handing `update` over for it. For [[hosted]] apps; with [[open]] the methods named
+/// after each action read better.
+pub fn Ui.act<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    action: Action,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) needs { std.test.Asserts } {
+    if ui.attempt(action, update) is .Some(why) { ui.broke(why) }
+}
+
+fn Ui.go<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    action: Action,
+) needs { std.test.Asserts } {
+    let .Some(update) = ui.update.clone() else {
+        std.test.fail_msg("this app was opened with `hosted`: use ui.act(action, update)")
+        return
+    }
+    ui.act(action, { mut s, move m, mut c => update(mut s, move m, mut c) })
+}
+
+/// Sends `msg` as `run`'s `first` would, to launch the app. A user can't send messages; use the
+/// controls for the rest.
+pub fn Ui.launch<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    move msg: M,
+) needs { std.test.Asserts } {
+    let .Some(update) = ui.update.clone() else {
+        std.test.fail_msg("this app was opened with `hosted`: use ui.launch_with(msg, update)")
+        return
+    }
+    ui.launch_with(move msg, { mut s, move m, mut c => update(mut s, move m, mut c) })
+}
+
+/// [[Ui.launch]] for a [[hosted]] app.
+pub fn Ui.launch_with<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    move msg: M,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) needs { std.test.Asserts } {
+    ui.before = ui.state.clone()
+    ui.turn(move msg, update)
+    if ui.settle_jobs(update) is .Some(why) { ui.broke(why) }
+}
+
+/// Presses a button, a sidebar title or a toggle.
+pub fn Ui.click<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Click(name.clone()))
+}
+
+pub fn Ui.toggle<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Toggle(name.clone()))
+}
+
+/// Replaces what a field holds, a keystroke at a time. `""` empties it.
+pub fn Ui.type<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, text: str) needs { std.test.Asserts } {
+    ui.go(.Type(name.clone(), text.clone()))
+}
+
+pub fn Ui.pick<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, choice: str) needs { std.test.Asserts } {
+    ui.go(.Pick(name.clone(), choice.clone()))
+}
+
+pub fn Ui.drag<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, to: f64) needs { std.test.Asserts } {
+    ui.go(.Drag(name.clone(), to))
+}
+
+/// A stepper's +.
+pub fn Ui.increase<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Increase(name.clone()))
+}
+
+/// A stepper's −.
+pub fn Ui.decrease<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Decrease(name.clone()))
+}
+
+/// Leaves a sidebar's page, as on an iPhone.
+pub fn Ui.back<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
+    ui.go(.Back)
+}
+
+/// Lets `ms` milliseconds pass. Timers go off in the order they come due.
+pub fn Ui.advance<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, ms: u64) needs { std.test.Asserts } {
+    ui.go(.Wait(ms))
+}
+
+/// Finishes the oldest held background job. See [[Ui.hold_jobs]].
+pub fn Ui.finish_job<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
+    ui.go(.Finish(0))
+}
+
+/// Does each of `actions` in turn, as a failure from [[fuzz]] or [[prove]] lists them.
+pub fn Ui.replay<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, actions: Vec<Action>) needs { std.test.Asserts } {
+    for a in actions { ui.go(a.clone()) }
+}
+
+// The network. Each answers the oldest request or socket whose URL is or contains `url` (`""` if
+// there is only one URL), or the one `skip` after it.
+
+/// The server answers. A streamed request gets `body` as a last part. `ui.reply(url, "no", 404)` for a
+/// status other than 200.
+pub fn Ui.reply<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    url: str,
+    body: str,
+    status: u64 = 200,
+    headers: Vec<swiftui.Header> = [],
+    skip: u64 = 0,
+) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Reply(status, body.clone(), headers.clone())))
+}
+
+/// No answer, or a socket that never opens or breaks for good.
+pub fn Ui.fail<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, why: str, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Failed(why.clone())))
+}
+
+/// For a request made with `progress: true`.
+pub fn Ui.progress<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, received: u64, total: Option<u64> = .None, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Progress(received, total)))
+}
+
+/// The next piece of a body asked for with `stream: true`.
+pub fn Ui.part<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, text: str, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Part(text.clone())))
+}
+
+/// The socket connects, or reconnects.
+pub fn Ui.opened<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Opened))
+}
+
+/// The server sends `text` on an open socket.
+pub fn Ui.text<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, text: str, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Text(text.clone())))
+}
+
+/// The connection of a socket that reconnects drops.
+pub fn Ui.lost<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, why: str, skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Lost(why.clone())))
+}
+
+/// The server ends an open socket.
+pub fn Ui.closed<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, url: str, code: u64 = 1000, reason: str = "", skip: u64 = 0) needs { std.test.Asserts } {
+    ui.go(.Hear(url.clone(), skip, .Closed(code, reason.clone())))
+}

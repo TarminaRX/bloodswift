@@ -1,0 +1,11 @@
+/// Tests swiftui apps with no window: act as a user would, answer the network and the clock, try
+/// random users, and check every ordering. Only tests depend on it, so no app ships it.
+Package {
+    name: "swiftui.testing"
+    deps: [
+        Dep { name: "swiftui", allow_ffi: true }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+        Dep { name: "verify", source: .Blood }
+    ]
+    ffi: Ffi {}
+}

@@ -135,7 +135,9 @@ prepare() {
     "Workspace { members: [\".\", \".bloodswift/lib/*\"], toolchain: \"$tested\" }"
   sync_lib "$work/lib"
   [ -f "$project/package.lock" ] || cp "$home/package.lock" "$project/package.lock"
-  out=$(cd "$project" && blood pkg fetch 2>&1) || die "Couldn't fetch Blood's packages:" "$out"
+  # A lock made before the library gained a package lacks its entry, which `lock` adds.
+  out=$(cd "$project" && { blood pkg fetch || { blood pkg lock && blood pkg fetch; }; } 2>&1) ||
+    die "Couldn't fetch Blood's packages:" "$out"
 
   swiftui=$work/lib/swiftui
   stamp="$macos $(xcrun swiftc --version 2>/dev/null | head -1) $(cat "$swiftui"/build.sh "$swiftui"/swift/*.swift | shasum)"
