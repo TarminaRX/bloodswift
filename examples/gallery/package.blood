@@ -3,5 +3,5 @@ Package {
     name: "gallery"
     entry: "gallery.main"
     deps: [Dep { name: "swiftui", allow_ffi: true }]
-    ffi: Ffi { symbols: ["gallery_*"] }
+    ffi: Ffi {}
 }

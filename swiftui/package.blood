@@ -2,8 +2,9 @@
 /// Run `swiftui/build.sh` once before building anything that depends on this.
 Package {
     name: "swiftui"
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
-        symbols: ["bloodswift_ui_*"]
+        symbols: ["bloodswift_ui_*", "_Block_copy"]
         macos: Link {
             frameworks: ["SwiftUI", "AppKit"]
             lib_dirs: ["lib"]

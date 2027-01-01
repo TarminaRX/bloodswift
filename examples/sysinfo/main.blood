@@ -46,7 +46,7 @@ fn keychain_round_trip() -> bool needs { security.KeychainSys, security.RandomSy
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
-    provide { foundation.Live, security.KeychainSys, security.RandomSys } {
+    provide { foundation.ObjC, foundation.Live, security.KeychainSys, security.RandomSys } {
         machine()
         try {
             let ok = keychain_round_trip()?

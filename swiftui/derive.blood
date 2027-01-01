@@ -1,0 +1,77 @@
+/// `@derive(swiftui.Message)`: puts a command's news into the message that asked for it.
+namespace swiftui
+
+/// For each variant that holds a `wanted` value, an arm that swaps it for `news`; any other message
+/// goes through as it is.
+priv fn swap(mut b: std.meta.Builder, s: std.meta.Schema, wanted: std.meta.Def) -> std.meta.Expr fails { std.meta.Refused } {
+    let arms: Vec<std.meta.MatchArm> = []
+    let covered = true
+    for v in s.variants() {
+        let at: Option<u64> = .None
+        for i in 0..v.fields.len() {
+            if std.meta.ty_node(s, v.fields[i].ty) is .Named { def, .. } {
+                if def.id != wanted.id { continue }
+                if at.is_some() {
+                    fail std.meta.Refused { field: v.name.clone(), reason: "a message can hold only one reply to wait for" }
+                }
+                at = .Some(i)
+            }
+        }
+        let .Some(slot) = at else {
+            covered = false
+            continue
+        }
+        let pats: Vec<std.meta.PatField> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        for i in 0..v.fields.len() {
+            let name = "f$i"
+            let pat = if i == slot { std.meta.wild_pat(mut b) } else { std.meta.bind_pat(mut b, name) }
+            let value = if i == slot { std.meta.param(mut b, 1) } else { std.meta.local(mut b, name) }
+            pats.push(std.meta.PatField { name: v.fields[i].name.clone(), pat })
+            inits.push(std.meta.FieldInit { name: v.fields[i].name.clone(), value })
+        }
+        let pat = std.meta.push_pat(mut b, .Variant { ty: s.target, variant: v.name.clone(), fields: pats })
+        let (target, vname) = (s.target, v.name.clone())
+        let body = if std.meta.is_positional(v.fields.view_of()) {
+            std.meta.positional_variant(mut b, target, vname, inits)
+        } else {
+            quote { $target.$vname { ..$inits } }
+        }
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    let msg = std.meta.param(mut b, 0)
+    if arms.is_empty() { return msg }
+    if !covered {
+        let pat = std.meta.bind_pat(mut b, "other")
+        let body = std.meta.local(mut b, "other")
+        arms.push(std.meta.arm(mut b, pat, body))
+    }
+    quote { match move $msg { ..$arms } }
+}
+
+@budget(max_steps: 500000)
+pub fn derive_message(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        if !(std.meta.def_info(s, s.target).shape is .Enum { .. }) {
+            fail std.meta.Refused { field: "", reason: "a message type is an enum" }
+        }
+        let b = std.meta.builder(s)
+        let response = std.meta.declared_use(s, "swiftui.Response")?
+        let event = std.meta.declared_use(s, "swiftui.SocketEvent")?
+        let receive = swap(mut b, s, response)?
+        let socket = swap(mut b, s, event)?
+        // `@swiftui.Message(perform: f)` names the app's own slow work.
+        let msg = std.meta.param(mut b, 0)
+        let perform = match std.meta.attr_fn(std.meta.def_attrs(s, s.target), "perform")? {
+            .Some(f) => quote { $f(move $msg) }
+            .None => msg
+        }
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "perform", overflow: .Default, body: perform },
+            std.meta.ImplFn { name: "receive", overflow: .Default, body: receive },
+            std.meta.ImplFn { name: "socket", overflow: .Default, body: socket },
+        ])
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason }
+    }
+}

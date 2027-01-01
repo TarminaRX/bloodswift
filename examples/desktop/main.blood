@@ -83,7 +83,7 @@ priv fn run(args: Vec<str>) needs { std.sys.Stdio, appkit.Sys, foundation.String
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
-    provide { appkit.Live } {
+    provide { foundation.ObjC, foundation.Live, appkit.Live } {
         try {
             run(std.os.args())?
             0

@@ -19,6 +19,7 @@ pub struct State {
     next_key: u64
 }
 
+@derive(swiftui.Message)
 pub enum Msg {
     Tab(Option<u64>)
     Name(str)
@@ -55,8 +56,6 @@ pub fn start() -> State {
     }
 }
 
-impl swiftui.Effects for Msg {}
-
 pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
     match move msg {
         .Tab(tab) => s.tab = tab
@@ -80,16 +79,6 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
     }
 }
 
-priv fn tab(move to: Option<u64>) -> Msg { .Tab(to) }
-priv fn name(move text: str) -> Msg { .Name(text) }
-priv fn password(move text: str) -> Msg { .Password(text) }
-priv fn notes(move text: str) -> Msg { .Notes(text) }
-priv fn picture(move text: str) -> Msg { .Picture(text) }
-priv fn flavour(i: u64) -> Msg { .Flavour(i) }
-priv fn size(i: u64) -> Msg { .Size(i) }
-priv fn count(v: f64) -> Msg { .Count(v) }
-priv fn level(v: f64) -> Msg { .Level(v) }
-
 priv fn note(move text: str) -> swiftui.View<Msg> {
     .Styled(.Text(text), [.Font(.Callout), .Foreground(.Secondary)])
 }
@@ -102,20 +91,20 @@ priv fn controls(s: State) -> swiftui.View<Msg> {
     let size_name = sizes[s.size].clone()
     .Form([
         .Section("Text", [
-            .Field("Name", s.name.clone(), name),
+            .Field("Name", s.name.clone(), { move t => .Name(t) }),
             note(move hello),
-            .SecureField("Password", s.password.clone(), password),
+            .SecureField("Password", s.password.clone(), { move t => .Password(t) }),
             note("${s.password.len()} bytes, kept in Blood"),
-            .Styled(.TextEditor(s.notes.clone(), notes), [.Label("Notes")]),
+            .Styled(.TextEditor(s.notes.clone(), { move t => .Notes(t) }), [.Label("Notes")]),
             note("${std.text.count(s.notes, "\n") + 1} lines"),
         ]),
         .Section("Choices", [
             .Toggle("Sound", s.sound, .Sound),
-            .Picker("Flavour", move flavours, s.flavour, flavour),
-            .Styled(.Picker("Size", move sizes, s.size, size), [.Segmented]),
+            .Picker("Flavour", move flavours, s.flavour, { v => .Flavour(v) }),
+            .Styled(.Picker("Size", move sizes, s.size, { v => .Size(v) }), [.Segmented]),
             note("$size_name $flavour_name, sound ${if s.sound { "on" } else { "off" }}"),
-            .Stepper("Scoops: ${s.count.to_u64()}", s.count, .{ min: 0.0, max: 5.0 }, count),
-            .Row([.Text("Level"), .Styled(.Slider(s.level, .{ min: 0.0, max: 1.0 }, level), [.Label("Level")])]),
+            .Stepper("Scoops: ${s.count.to_u64()}", s.count, .{ min: 0.0, max: 5.0 }, { v => .Count(v) }),
+            .Row([.Text("Level"), .Styled(.Slider(s.level, .{ min: 0.0, max: 1.0 }, { v => .Level(v) }), [.Label("Level")])]),
             .Progress(.Some(s.level)),
             .Row([note("Level ${(s.level * 100.0).to_u64()}%"), .Spacer, .Progress(.None)]),
         ]),
@@ -204,7 +193,7 @@ priv fn layout(s: State) -> swiftui.View<Msg> {
             .Styled(.Symbol("star.fill"), [.Foreground(.Orange), .FontSize(28.0), .Label("Star")]),
             .Styled(.Symbol("leaf"), [.Foreground(.Green), .FontSize(28.0)]),
             .Styled(.Image(s.picture.clone()), [.Width(48.0), .Height(48.0), .Label("Picture")]),
-            .Field("Image path", s.picture.clone(), picture),
+            .Field("Image path", s.picture.clone(), { move t => .Picture(t) }),
         ]),
         .Divider,
         .Row([
@@ -230,20 +219,11 @@ pub fn view(s: State) -> swiftui.View<Msg> {
             .{ title: "Layout", icon: "square.grid.2x2" },
         ],
         s.tab,
-        tab,
+        { move t => .Tab(t) },
         move page,
     )
 }
 
-@c_fn("gallery_call")
-pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
-
-priv extern service Callbacks {
-    @c_symbol("gallery_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
 pub fn main() {
-    provide { swiftui.Sys, Callbacks } {
-        swiftui.run<State, Msg>("Gallery", move start(), swiftui.Cmds.new<Msg>(), Callbacks.call())
-    }
+    provide { swiftui.Live } { swiftui.run("Gallery", start(), view, update) }
 }

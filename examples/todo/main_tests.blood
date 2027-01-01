@@ -1,13 +1,5 @@
 namespace todo
 
-/// The app's callback without the saving, so a test can't touch the user's own list.
-@c_fn("todo_test_call")
-pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
-
-priv extern service TestSys {
-    @c_symbol("todo_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
 priv fn add(mut s: State, move title: str) {
     let cmds = swiftui.Cmds.new<Msg>()
     update(mut s, .Draft(title), mut cmds)
@@ -29,8 +21,11 @@ priv fn tree(s: State) -> swiftui.Node {
 }
 
 priv fn send(mut s: State, ev: swiftui.Event) -> bool {
+    let at: u64 = 0
+    let .Some(m) = swiftui.message<Msg>(move view(s), ev, mut at) else { return false }
     let cmds = swiftui.Cmds.new<Msg>()
-    swiftui.dispatch<State, Msg>(mut s, mut cmds, ev, view, update)
+    update(mut s, move m, mut cmds)
+    true
 }
 
 priv fn click(mut s: State, label: str) -> bool {
@@ -72,13 +67,16 @@ test "Swift round trips reach Blood state at 0 and 500 tasks" {
         for i in 0..size { add(mut s, move "task $i") }
         let at = tree(s)
         let slider = at.children[3].children[1].id
-        let app = swiftui.open<State, Msg>(move s, swiftui.Cmds.new<Msg>())
-        provide { std.sys.Host, swiftui.Sys, TestSys } {
-            let ns = swiftui.bench(app, TestSys.call(), slider, 200)
+        // Without the saving, so as not to touch the user's own list.
+        let app = swiftui.App.new<State, Msg>(move s)
+        provide { std.sys.Host, swiftui.Live } {
+            let ns = swiftui.bench(move swiftui.Sys.turns() { op, arg =>
+                app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+            }, slider, 200)
             std.sys.Stdio.eprintln("$size tasks: ${ns / 1000} us per event")
         }
         // The last event of 200 carries 10 + 199 % 20.
-        let after = std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state
+        let after = app.finish()
         assert after.size == 29.0
         assert after.tasks.len() == size
     }
@@ -106,7 +104,7 @@ priv fn exercise_store(d: foundation.Defaults) -> str needs { foundation.Default
 }
 
 test "the list survives a restart, and one that can't be read is kept aside" {
-    provide { foundation.Live } {
+    provide { foundation.ObjC, foundation.Live } {
         let .Some(d) = foundation.Defaults.suite("dev.bloodswift.tests.todo") else { assert false }
         let failed = exercise_store(d)
         d.remove("state")

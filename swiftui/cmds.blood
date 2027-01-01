@@ -25,6 +25,7 @@ pub struct HttpRequest {
 }
 
 /// What a server answered. Read JSON with `std.json.decode_bytes<T>(reply.body)`.
+@derive(Eq, Show)
 pub struct Reply { status: u64, headers: Vec<Header>, body: Vec<u8> }
 
 /// Whether the status is 2xx.
@@ -42,7 +43,10 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
 }
 
 /// What comes of a [[Cmds.fetch]]: any `Progress` and `Part`s, then one of the others to end it.
+@derive(Eq, Show)
 pub enum Response {
+    /// Nothing yet. What to put in a message given to `fetch`; it never comes back.
+    Pending
     /// Bytes so far, about ten times a second. `total` is the size of the reply, if the server said;
     /// for an upload, compare `sent` with the body's length.
     Progress { sent: u64, received: u64, total: Option<u64> }
@@ -65,7 +69,10 @@ pub struct SocketRequest {
 }
 
 /// What comes of a [[Cmds.connect]]. Nothing follows `Closed` or `Failed`.
+@derive(Eq, Show)
 pub enum SocketEvent {
+    /// Nothing yet. What to put in a message given to `connect`; it never comes back.
+    Pending
     /// Also sent each time it reconnects. The server starts afresh then, so sign in again here, and
     /// ask for what was missed.
     Opened
@@ -80,19 +87,19 @@ pub enum SocketEvent {
     Failed(str)
 }
 
-/// The code behind an app's commands, implemented by its message type. Blood can't keep a function
-/// in a box, so a command stores a message and these say what to do with it. An app that uses
-/// neither writes `impl swiftui.Effects for Msg {}`.
-pub trait Effects {
-    /// The slow work of [[Cmds.run]]: takes the request, returns the result. Runs on a background
-    /// thread with nothing but the message, so it can't touch app state.
-    fn perform(move msg: Self) -> Self from { msg } { msg }
+/// An app's message type. `@derive(swiftui.Message)` writes `receive` and `socket`, and takes the app's
+/// own `perform` from `@swiftui.Message(perform: f)`.
+@deriver(swiftui.derive_message, uses: [swiftui.Response, swiftui.SocketEvent])
+pub trait Message {
+    /// The slow work of [[Cmds.run]]: takes the message, returns the one to send when done. Runs on a
+    /// background thread with nothing but the message, so it can't touch app state.
+    fn perform(move msg: Self) -> Self from {}
 
-    /// The message to send for each response to a [[Cmds.fetch]]. `tag` is the one given to it.
-    fn receive(move tag: Self, move response: Response) -> Self from { tag } { tag }
+    /// `msg`, the message given to [[Cmds.fetch]], with its [[Response]] replaced by `response`.
+    fn receive(move msg: Self, move response: Response) -> Self from {}
 
-    /// The message to send for each event of a [[Cmds.connect]]. `tag` is the one given to it.
-    fn socket(move tag: Self, move event: SocketEvent) -> Self from { tag } { tag }
+    /// `msg`, the message given to [[Cmds.connect]], with its [[SocketEvent]] replaced by `event`.
+    fn socket(move msg: Self, move event: SocketEvent) -> Self from {}
 }
 
 /// One thing for Swift to do. It holds no message: Swift only sees ids.
@@ -170,13 +177,13 @@ pub fn Cmds.after<M>(mut c: Cmds<M>, ms: u64, move msg: M) -> u64 {
     c.add(Request { id: 0, kind: "after", ms }, .Timer(move msg))
 }
 
-/// Runs [[Effects.perform]] on `msg` off the main thread and sends what it returns.
+/// Runs [[Message.perform]] on `msg` off the main thread and sends what it returns.
 pub fn Cmds.run<M: std.Portable + std.Storable>(mut c: Cmds<M>, move msg: M) -> u64 {
     let job = std.hot.box_new_shared<M>(move msg)
     c.add(Request { id: 0, kind: "run", job }, .Job)
 }
 
-/// GETs an http or https `url` and sends [[Effects.receive]] of `tag` and the response.
+/// GETs an http or https `url` and sends [[Message.receive]] of `tag` and the response.
 pub fn Cmds.get<M>(mut c: Cmds<M>, url: str, move tag: M) -> u64 {
     c.fetch(HttpRequest { url: url.clone() }, move tag)
 }
@@ -193,7 +200,7 @@ pub fn Cmds.fetch<M>(mut c: Cmds<M>, move request: HttpRequest, move tag: M) -> 
     }, .Fetch(move tag))
 }
 
-/// Opens a WebSocket and sends [[Effects.socket]] of `tag` and each event. [[Cmds.cancel]] closes it.
+/// Opens a WebSocket and sends [[Message.socket]] of `tag` and each event. [[Cmds.cancel]] closes it.
 pub fn Cmds.connect<M>(mut c: Cmds<M>, move request: SocketRequest, move tag: M) -> u64 {
     let SocketRequest { url, headers, reconnect } = request
     c.add(Request { id: 0, kind: "connect", url, headers, reconnect: flag(reconnect) }, .Socket(move tag))
@@ -235,7 +242,7 @@ pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
 }
 
 /// The message for `d`, or none if the command was cancelled. `bytes` are what came with it.
-pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable + std.Clone>(mut c: Cmds<M>, d: Delivery, bytes: [u8]) -> Option<M> {
+pub fn Cmds.deliver<M: Message + std.Portable + std.Storable + std.Clone>(mut c: Cmds<M>, d: Delivery, bytes: [u8]) -> Option<M> {
     // A job's result is taken out of its box even when nobody wants it, which frees it.
     let result: Option<M> = if d.job == 0 { .None } else { .Some(std.hot.box_into_inner<M>(d.job)) }
     if d.kind == "lost" && c.waiting.contains(d.id) { let _ = c.lost.insert(d.id) } else { let _ = c.lost.remove(d.id) }
@@ -245,8 +252,8 @@ pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable + std.Clone>(mut c:
     match move found {
         .Timer(msg) => .Some(msg)
         .Job => result
-        .Fetch(tag) => .Some(Effects.receive<M>(move tag, response(d, bytes)))
-        .Socket(tag) => .Some(Effects.socket<M>(move tag, event(d, bytes)))
+        .Fetch(tag) => .Some(Message.receive<M>(move tag, response(d, bytes)))
+        .Socket(tag) => .Some(Message.socket<M>(move tag, event(d, bytes)))
     }
 }
 

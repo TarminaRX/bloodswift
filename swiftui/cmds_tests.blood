@@ -8,7 +8,7 @@ enum Probe {
     Failed(str)
 }
 
-impl Effects for Probe {
+impl Message for Probe {
     fn perform(move msg: Probe) -> Probe {
         match move msg {
             .Twice(n) => .Twice(n * 2)
@@ -22,15 +22,18 @@ impl Effects for Probe {
             .Failed(why) => .Failed(why)
             .Progress { received, .. } => .Status(received)
             .Part(bytes) => .Status(bytes.len())
+            .Pending => tag
         }
     }
+
+    fn socket(move msg: Probe, move _event: SocketEvent) -> Probe { msg }
 }
 
 priv fn done(id: u64) -> Delivery { Delivery { id, job: 0, status: 0, headers: [], error: "" } }
 
 /// What Swift does for a "run" request, without the thread.
 priv fn work(job: u64) -> u64 {
-    std.hot.box_new_shared<Probe>(Effects.perform<Probe>(std.hot.box_into_inner<Probe>(job)))
+    std.hot.box_new_shared<Probe>(Message.perform<Probe>(std.hot.box_into_inner<Probe>(job)))
 }
 
 test "a timer delivers its message once" {

@@ -40,10 +40,12 @@ priv fn serve(listener: std.os.Fd, head: str, body: [u8]) -> Seen needs { std.sy
 /// What the app last received, and how many commands were left after `limit` ms.
 struct Played { state: State, left: u64 }
 
-priv fn play(move state: State, move cmds: swiftui.Cmds<Msg>, limit: u64) -> Played needs { swiftui.Sys, TestCalls } {
-    let app = swiftui.open<State, Msg>(move state, move cmds)
-    let left = swiftui.settle(app, TestCalls.call(), limit)
-    Played { state: std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state, left }
+priv fn play(move state: State, move cmds: swiftui.Cmds<Msg>, limit: u64) -> Played needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
+    let app = swiftui.App.with<State, Msg>(move state, move cmds)
+    let left = swiftui.settle(move swiftui.Sys.turns() { op, arg =>
+        app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => keep(mut s, move m, mut c) })
+    }, limit)
+    Played { state: app.finish(), left }
 }
 
 /// Like `update`, but keeps a reply's bytes as hex in `text`, and stops the first command when the
@@ -62,23 +64,16 @@ priv fn keep(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
     }
 }
 
-@c_fn("web_test_call")
-pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, keep) }
-
-priv extern service TestCalls {
-    @c_symbol("web_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
-priv fn fetch(move r: swiftui.HttpRequest) -> State needs { swiftui.Sys, TestCalls } {
+priv fn fetch(move r: swiftui.HttpRequest) -> State needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
     let cmds = swiftui.Cmds.new<Msg>()
-    let _ = cmds.fetch(r, .Sent)
+    let _ = cmds.fetch(r, .Got(.Pending))
     let played = play(start(move "/nowhere"), move cmds, 8000)
     assert played.left == 0
     played.state
 }
 
 test "bytes go both ways untouched, with the method and headers asked for" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -101,7 +96,7 @@ test "bytes go both ways untouched, with the method and headers asked for" {
 }
 
 test "a 20 MB reply arrives whole" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -117,7 +112,7 @@ test "a 20 MB reply arrives whole" {
 }
 
 test "a download is saved whole, and an error page doesn't replace it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let dir = std.r#test.TempDir.with_prefix("bloodswift-web")?
         defer std.r#test.TempDir.close(move dir) ?? ()
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
@@ -140,7 +135,7 @@ test "a download is saved whole, and an error page doesn't replace it" {
 }
 
 test "bad requests fail with a reason and never leave this machine" {
-    provide { swiftui.Sys, TestCalls } {
+    provide { swiftui.Live } {
         let at = "http://127.0.0.1:1/"
         let sneaky = swiftui.Header { name: "X-A", value: "1\r\nX-Admin: yes" }
         assert fetch(swiftui.HttpRequest { url: at.clone(), headers: [sneaky] }).status.contains("plain ASCII")
@@ -153,7 +148,7 @@ test "bad requests fail with a reason and never leave this machine" {
 }
 
 test "a request can time out, or be cancelled while the server thinks" {
-    provide { std.sys.Host, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, swiftui.Live } {
         // It takes connections and never answers.
         let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
         defer std.sys.Net.close_quiet(move listener)
@@ -162,7 +157,7 @@ test "a request can time out, or be cancelled while the server thinks" {
 
         // The timer cancels the request, which would otherwise hold on for a minute.
         let cmds = swiftui.Cmds.new<Msg>()
-        let _ = cmds.fetch(swiftui.HttpRequest { url }, .Sent)
+        let _ = cmds.fetch(swiftui.HttpRequest { url }, .Got(.Pending))
         let _ = cmds.after(200, .Url("later"))
         let played = play(start(move "/nowhere"), move cmds, 5000)
         assert played.left == 0 && played.state.url == "later" && played.state.status == ""

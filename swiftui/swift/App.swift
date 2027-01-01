@@ -3,8 +3,29 @@ import SwiftUI
 import AppKit
 #endif
 
-// Blood passes this one function in. Everything but `work` must run on the main thread.
-typealias CallFn = @Sendable @convention(c) (UInt64, UInt64, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
+/// One turn of the app, in Blood: an `Op` and its argument. All but `work` run on the main thread.
+typealias Turns = @Sendable @convention(block) (UInt64, UInt64) -> UInt64
+
+/// What passes between Swift and Blood in a turn, as Blood reads and writes it from within.
+@MainActor private enum Mail {
+    static var incoming = Data()
+    static var outgoing = Data()
+}
+
+@_cdecl("bloodswift_ui_read")
+func read(_ out: UnsafeMutablePointer<UInt8>?, _ room: Int) -> Int {
+    nonisolated(unsafe) let out = out
+    return MainActor.assumeIsolated {
+        if let out, Mail.incoming.count <= room { Mail.incoming.copyBytes(to: out, count: Mail.incoming.count) }
+        return Mail.incoming.count
+    }
+}
+
+@_cdecl("bloodswift_ui_write")
+func write(_ bytes: UnsafePointer<UInt8>?, _ count: Int) {
+    let data = bytes.map { Data(bytes: $0, count: count) } ?? Data()
+    MainActor.assumeIsolated { Mail.outgoing = data }
+}
 
 /// A Blood trap aborts the Mac app, but on iOS the call only returns zero. Stop there too.
 /// Call it right after Blood returns, on the same thread.
@@ -14,7 +35,7 @@ func checkTrap() {
     #endif
 }
 
-/// Mirrors the `op` cases of `handle` in `app.blood`.
+/// Mirrors the cases of `App.turn` in `app.blood`.
 enum Op: UInt64 { case view, event, commands, deliver, work }
 
 /// Mirrors `Event` in `view.blood`.
@@ -28,16 +49,13 @@ struct Event: Encodable {
 @MainActor @Observable
 final class Store {
     private(set) var root: Node
-    @ObservationIgnored private let app: UInt64
-    @ObservationIgnored private let call: CallFn
-    @ObservationIgnored private var buffer = [UInt8](repeating: 0, count: 4096)
+    @ObservationIgnored private let turns: Turns
     @ObservationIgnored private var inbox: [(Op, Data)] = []
     @ObservationIgnored private var busy = false
     @ObservationIgnored let commands = Commands()
 
-    init(app: UInt64, call: CallFn) {
-        self.app = app
-        self.call = call
+    init(_ turns: @escaping Turns) {
+        self.turns = turns
         root = Node(id: 0, key: 0, kind: "text", text: "", prompt: "", on: false, value: 0, children: [])
         commands.store = self
         refresh()
@@ -60,9 +78,9 @@ final class Store {
         busy = true
         defer { busy = false }
         while !inbox.isEmpty {
-            var (op, json) = inbox.removeFirst()
-            _ = json.withUnsafeMutableBytes { call(app, op.rawValue, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-            checkTrap()
+            let (op, message) = inbox.removeFirst()
+            Mail.incoming = message
+            _ = turn(op)
             collect()
             refresh()
         }
@@ -70,9 +88,9 @@ final class Store {
 
     /// Runs `perform` for one job on a background thread, then hands back the id of its result.
     func work(id: UInt64, job: UInt64) {
-        let call = call
+        let turns = turns
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = call(job, Op.work.rawValue, nil, 0)
+            let result = turns(Op.work.rawValue, job)
             checkTrap()
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self.commands.finish(Delivery(id: id, job: result)) }
@@ -81,23 +99,18 @@ final class Store {
     }
 
     private func collect() {
-        let length = fill(.commands)
-        if length > 0 { commands.start(try! JSONDecoder().decode([Request].self, from: Data(buffer[..<length]))) }
+        if turn(.commands) { commands.start(try! JSONDecoder().decode([Request].self, from: Mail.outgoing)) }
     }
 
     private func refresh() {
-        let length = fill(.view)
-        root = try! JSONDecoder().decode(Node.self, from: Data(buffer[..<length]))
+        if turn(.view) { root = try! JSONDecoder().decode(Node.self, from: Mail.outgoing) }
     }
 
-    /// Reads from Blood into `buffer`, growing it until the answer fits.
-    private func fill(_ op: Op) -> Int {
-        while true {
-            let length = buffer.withUnsafeMutableBufferPointer { Int(call(app, op.rawValue, $0.baseAddress, $0.count)) }
-            checkTrap()
-            if length <= buffer.count { return length }
-            buffer = [UInt8](repeating: 0, count: length * 2)
-        }
+    /// True if Blood had something to say.
+    private func turn(_ op: Op) -> Bool {
+        let answered = turns(op.rawValue, 0) != 0
+        checkTrap()
+        return answered
     }
 }
 
@@ -120,11 +133,11 @@ struct BloodApp: App {
 }
 
 @_cdecl("bloodswift_ui_run")
-func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ call: CallFn) {
+func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ turns: @escaping Turns) {
     let name = String(decoding: UnsafeBufferPointer(start: name, count: nameLength), as: UTF8.self)
     MainActor.assumeIsolated {
         title = name
-        store = Store(app: app, call: call)
+        store = Store(turns)
         #if os(macOS)
         NSApplication.shared.setActivationPolicy(.regular)
         #endif
@@ -135,9 +148,9 @@ func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ call
 /// Test hook: sends `count` slider events through the full event, view and decode path.
 /// Returns the average nanoseconds per round trip.
 @_cdecl("bloodswift_ui_bench")
-func bench(_ app: UInt64, _ call: CallFn, _ node: UInt64, _ count: UInt64) -> UInt64 {
+func bench(_ turns: @escaping Turns, _ node: UInt64, _ count: UInt64) -> UInt64 {
     MainActor.assumeIsolated {
-        let store = Store(app: app, call: call)
+        let store = Store(turns)
         let began = ContinuousClock.now
         for i in 0..<count { store.send(Event(id: node, value: Double(10 + i % 20))) }
         let spent = ContinuousClock.now - began
@@ -148,9 +161,9 @@ func bench(_ app: UInt64, _ call: CallFn, _ node: UInt64, _ count: UInt64) -> UI
 /// Test hook: runs the main loop, without a window, until no command is left or `limit`
 /// milliseconds pass. Returns how many were left.
 @_cdecl("bloodswift_ui_settle")
-func settle(_ app: UInt64, _ call: CallFn, _ limit: UInt64) -> UInt64 {
+func settle(_ turns: @escaping Turns, _ limit: UInt64) -> UInt64 {
     MainActor.assumeIsolated {
-        let store = Store(app: app, call: call)
+        let store = Store(turns)
         let deadline = ContinuousClock.now + .milliseconds(limit)
         while store.commands.count > 0 && ContinuousClock.now < deadline {
             _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))

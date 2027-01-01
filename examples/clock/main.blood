@@ -13,7 +13,10 @@ pub struct State {
     page: str
 }
 
+@derive(swiftui.Message)
+@swiftui.Message(perform: work)
 pub enum Msg {
+    Launch
     Start
     Stop
     Tick
@@ -23,23 +26,13 @@ pub enum Msg {
     Address(str)
     Fetch
     Fetched(swiftui.Response)
-    /// The tag of a GET: [[swiftui.Effects.receive]] turns it into `Fetched`.
-    Page
 }
 
-impl swiftui.Effects for Msg {
-    fn perform(move msg: Msg) -> Msg {
-        match move msg {
-            .CountUpTo(limit) => .Counted(count_primes(limit))
-            other => other
-        }
-    }
-
-    fn receive(move tag: Msg, move response: swiftui.Response) -> Msg {
-        match move tag {
-            .Page => .Fetched(response)
-            other => other
-        }
+/// Runs on a background thread, for `cmds.run`.
+priv fn work(move msg: Msg) -> Msg from {} {
+    match move msg {
+        .CountUpTo(limit) => .Counted(count_primes(limit))
+        other => other
     }
 }
 
@@ -64,6 +57,10 @@ pub fn start() -> State {
 
 pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
     match move msg {
+        .Launch => {
+            update(mut s, .Start, mut cmds)
+            update(mut s, .Fetch, mut cmds)
+        }
         .Start => {
             cmds.cancel(s.timer)
             s.timer = cmds.after(1000, .Tick)
@@ -89,22 +86,19 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             // Only the latest fetch counts.
             cmds.cancel(s.fetch)
             s.page = "Fetching..."
-            s.fetch = cmds.get(s.address, .Page)
+            s.fetch = cmds.get(s.address, .Fetched(.Pending))
         }
         .Fetched(response) => {
             s.fetch = 0
             s.page = match response {
                 .Reply(r) => "HTTP ${r.status}, ${r.body.len()} bytes"
                 .Failed(why) => "Failed: $why"
-                .Progress { .. } | .Part(_) => "" // Only for requests that ask.
+                _ => ""
             }
         }
-        // Requests for `perform` and `receive`; `update` never gets one.
-        .CountUpTo(_) | .Page => {}
+        .CountUpTo(_) => () // For `work`.
     }
 }
-
-priv fn address(move text: str) -> Msg { .Address(text) }
 
 pub fn view(s: State) -> swiftui.View<Msg> {
     let running = s.timer != 0
@@ -118,29 +112,11 @@ pub fn view(s: State) -> swiftui.View<Msg> {
             if s.counting { .Text("Counting...") } else { .Button("Count primes", .Count) },
             .Text(s.primes.clone()),
         ]),
-        .Row([.Field("Address", s.address.clone(), address), .Button("Fetch", .Fetch)]),
+        .Row([.Field("Address", s.address.clone(), { move t => .Address(t) }), .Button("Fetch", .Fetch)]),
         .Text(s.page.clone()),
     ])
 }
 
-/// What to do as the window opens: start ticking and fetch the page.
-pub fn launch(mut s: State, mut cmds: swiftui.Cmds<Msg>) {
-    update(mut s, .Start, mut cmds)
-    update(mut s, .Fetch, mut cmds)
-}
-
-@c_fn("clock_call")
-pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
-
-priv extern service Callbacks {
-    @c_symbol("clock_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
 pub fn main() {
-    let state = start()
-    let cmds = swiftui.Cmds.new<Msg>()
-    launch(mut state, mut cmds)
-    provide { swiftui.Sys, Callbacks } {
-        swiftui.run<State, Msg>("Blood clock", move state, move cmds, Callbacks.call())
-    }
+    provide { swiftui.Live } { swiftui.run("Clock", start(), view, update, .Some(.Launch)) }
 }

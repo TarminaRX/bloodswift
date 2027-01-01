@@ -7,6 +7,7 @@ pub struct Task { key: u64, title: str, done: bool }
 @derive(std.Json)
 pub struct State { draft: str, tasks: Vec<Task>, next_key: u64, size: f64 }
 
+@derive(swiftui.Message)
 pub enum Msg {
     Draft(str)
     Add
@@ -14,8 +15,6 @@ pub enum Msg {
     Remove(u64)
     Size(f64)
 }
-
-impl swiftui.Effects for Msg {}
 
 pub fn start() -> State {
     State { draft: "", tasks: [], next_key: 1, size: 14.0 }
@@ -40,9 +39,6 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
     }
 }
 
-priv fn draft(move text: str) -> Msg { .Draft(text) }
-priv fn size(v: f64) -> Msg { .Size(v) }
-
 pub fn view(s: State) -> swiftui.View<Msg> {
     let left: u64 = 0
     let rows: Vec<swiftui.Item<Msg>> = []
@@ -55,37 +51,24 @@ pub fn view(s: State) -> swiftui.View<Msg> {
     }
     .Column([
         .Text("$left left of ${s.tasks.len()}"),
-        .Row([.Field("New task", s.draft.clone(), draft), .Button("Add", .Add)]),
+        .Row([.Field("New task", s.draft.clone(), { move t => .Draft(t) }), .Button("Add", .Add)]),
         .List(move rows),
-        .Row([.Text("Size ${s.size.to_u64()}"), .Slider(s.size, .{ min: 10.0, max: 30.0 }, size)]),
+        .Row([.Text("Size ${s.size.to_u64()}"), .Slider(s.size, .{ min: 10.0, max: 30.0 }, { v => .Size(v) })]),
     ])
 }
 
-@c_fn("todo_call")
-pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 {
-    provide { foundation.Live } {
-        swiftui.handle<State, Msg>(app, op, mut buf, view, |mut s: State, move m: Msg, mut c: swiftui.Cmds<Msg>| {
-            update(mut s, move m, mut c)
-            let store = open_store()
-            defer store.close()
-            save(store, s)
+pub fn main() {
+    provide { swiftui.Live, foundation.Live } {
+        let store = open_store()
+        let app = swiftui.App.new<State, Msg>(load(store))
+        store.close()
+        app.run("Todo", move swiftui.Sys.turns() { op, arg =>
+            app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c =>
+                update(mut s, move m, mut c)
+                let store = open_store()
+                defer store.close()
+                save(store, s)
+            })
         })
     }
 }
-
-priv extern service Callbacks {
-    @c_symbol("todo_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
-/// Starts the app: `main` calls it on the Mac, `ios/app/Start.swift` on the iPhone.
-@export("todo_start")
-pub fn launch() {
-    provide { swiftui.Sys, Callbacks, foundation.Live } {
-        let store = open_store()
-        let saved = load(store)
-        store.close()
-        swiftui.run<State, Msg>("Blood + SwiftUI", move saved, swiftui.Cmds.new<Msg>(), Callbacks.call())
-    }
-}
-
-pub fn main() { launch() }

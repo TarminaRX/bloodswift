@@ -84,12 +84,9 @@ pub extern service Sys {
     @objc("fileExistsAtPath:") priv fn exists(files: objc.Id<objc.AnyObj>, path: objc.Id<objc.NsString>) -> bool
 }
 
-/// Everything this package needs: `provide { appkit.Live } { .. }`.
-pub bundle Live = {
-    Sys, foundation.StringSys, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc,
-    objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.DarwinMainThread,
-}
-
+/// This package's services. They build on Foundation's: `provide { swiftui.Live, foundation.Live,
+/// appkit.Live } { .. }`. A program without `swiftui.Live` adds `foundation.ObjC`.
+pub bundle Live = { Sys, objc.MainThreadSys, objc.DarwinMainThread }
 
 /// The shared `NSApplication`, once this is known to be the main thread. Every UI call starts
 /// here, which also connects the process to the window server.

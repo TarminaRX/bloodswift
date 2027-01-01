@@ -14,27 +14,17 @@ pub struct State {
     downloads: u64
 }
 
+@derive(swiftui.Message)
 pub enum Msg {
     Method(u64)
     Url(str)
     Body(str)
     Send
-    Sent
     Got(swiftui.Response)
     PictureUrl(str)
     Download
-    Downloading(str)
+    /// The file it went to, and how it went.
     Saved(str, swiftui.Response)
-}
-
-impl swiftui.Effects for Msg {
-    fn receive(move tag: Msg, move response: swiftui.Response) -> Msg {
-        match move tag {
-            .Sent => .Got(response)
-            .Downloading(path) => .Saved(path, response)
-            other => other
-        }
-    }
 }
 
 priv fn methods() -> Vec<str> { ["GET", "POST", "PUT", "PATCH", "DELETE"] }
@@ -71,7 +61,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Send => {
             s.status = "Sending…"
             s.text = ""
-            let _ = cmds.fetch(request(s), .Sent)
+            let _ = cmds.fetch(request(s), .Got(.Pending))
         }
         .Got(response) => match move response {
             .Reply(r) => {
@@ -79,14 +69,14 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.text = r.text()
             }
             .Failed(why) => s.status = "Failed: $why"
-            .Progress { .. } | .Part(_) => () // Only for requests that ask.
+            _ => ()
         }
         .PictureUrl(text) => s.picture_url = text
         .Download => {
             s.downloads += 1
             s.status = "Downloading…"
             let path = "${s.folder}/picture-${s.downloads}"
-            let _ = cmds.fetch(swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }, .Downloading(path))
+            let _ = cmds.fetch(swiftui.HttpRequest { url: s.picture_url.clone(), save_to: path.clone() }, .Saved(path, .Pending))
         }
         .Saved(path, response) => match move response {
             .Reply(r) => {
@@ -94,23 +84,17 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 if r.ok() { s.picture = path }
             }
             .Failed(why) => s.status = "Failed: $why"
-            .Progress { .. } | .Part(_) => () // Only for requests that ask.
+            _ => ()
         }
-        .Sent | .Downloading(_) => () // Tags for `receive`; `update` never gets one.
     }
 }
 
-priv fn method(i: u64) -> Msg { .Method(i) }
-priv fn url(move text: str) -> Msg { .Url(text) }
-priv fn body(move text: str) -> Msg { .Body(text) }
-priv fn picture_url(move text: str) -> Msg { .PictureUrl(text) }
-
 pub fn view(s: State) -> swiftui.View<Msg> {
     let rows: Vec<swiftui.View<Msg>> = [
-        .Styled(.Picker("Method", methods(), s.method, method), [.Segmented]),
-        .Row([.Field("Address", s.url.clone(), url), .Styled(.Button("Send", .Send), [.Prominent])]),
-        .Styled(.TextEditor(s.body.clone(), body), [.Label("Body"), .Disabled(s.method == 0), .Height(70.0)]),
-        .Row([.Field("Picture address", s.picture_url.clone(), picture_url), .Button("Download", .Download)]),
+        .Styled(.Picker("Method", methods(), s.method, { i => .Method(i) }), [.Segmented]),
+        .Row([.Field("Address", s.url.clone(), { move t => .Url(t) }), .Styled(.Button("Send", .Send), [.Prominent])]),
+        .Styled(.TextEditor(s.body.clone(), { move t => .Body(t) }), [.Label("Body"), .Disabled(s.method == 0), .Height(70.0)]),
+        .Row([.Field("Picture address", s.picture_url.clone(), { move t => .PictureUrl(t) }), .Button("Download", .Download)]),
         .Styled(.Text(s.status.clone()), [.Foreground(.Secondary)]),
     ]
     if !s.picture.is_empty() { rows.push(.Styled(.Image(s.picture.clone()), [.Height(160.0), .Label("Picture")])) }
@@ -118,16 +102,9 @@ pub fn view(s: State) -> swiftui.View<Msg> {
     .Column(move rows)
 }
 
-@c_fn("web_call")
-pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
-
-priv extern service Callbacks {
-    @c_symbol("web_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
 pub fn main() {
-    provide { swiftui.Sys, Callbacks, foundation.Live } {
+    provide { swiftui.Live, foundation.Live } {
         let folder = "${foundation.caches_dir()}/dev.bloodswift.web"
-        swiftui.run<State, Msg>("Blood web", start(move folder), swiftui.Cmds.new<Msg>(), Callbacks.call())
+        swiftui.run("Web", start(move folder), view, update)
     }
 }

@@ -20,41 +20,22 @@ pub struct State {
     talk: Vec<str>
 }
 
+@derive(swiftui.Message)
 pub enum Msg {
     DownloadUrl(str)
     Download
     StopDownload
-    Downloading
     Downloaded(swiftui.Response)
     StreamUrl(str)
     Listen
     StopListening
-    Listening
     Heard(swiftui.Response)
     SocketUrl(str)
     Connect
     Disconnect
-    Talking
     Said(swiftui.SocketEvent)
     Draft(str)
     Say
-}
-
-impl swiftui.Effects for Msg {
-    fn receive(move tag: Msg, move response: swiftui.Response) -> Msg {
-        match move tag {
-            .Downloading => .Downloaded(response)
-            .Listening => .Heard(response)
-            other => other
-        }
-    }
-
-    fn socket(move tag: Msg, move event: swiftui.SocketEvent) -> Msg {
-        match move tag {
-            .Talking => .Said(event)
-            other => other
-        }
-    }
 }
 
 pub fn start(move folder: str) -> State {
@@ -101,7 +82,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Download => {
             s.fraction = .None
             s.download_status = "Starting…"
-            s.download = cmds.fetch(swiftui.HttpRequest { url: s.download_url.clone(), save_to: "${s.folder}/download", progress: true }, .Downloading)
+            s.download = cmds.fetch(swiftui.HttpRequest { url: s.download_url.clone(), save_to: "${s.folder}/download", progress: true }, .Downloaded(.Pending))
         }
         .StopDownload => {
             cmds.cancel(s.download)
@@ -125,7 +106,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.download = 0
                 s.download_status = "Failed: $why"
             }
-            .Part(_) => ()
+            _ => ()
         }
 
         .StreamUrl(text) => s.stream_url = text
@@ -135,7 +116,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             s.stream = cmds.fetch(swiftui.HttpRequest {
                 url: s.stream_url.clone(), stream: true, timeout_ms: 600000,
                 headers: [swiftui.Header { name: "Accept", value: "text/event-stream" }],
-            }, .Listening)
+            }, .Heard(.Pending))
         }
         .StopListening => {
             cmds.cancel(s.stream)
@@ -151,13 +132,13 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.stream = 0
                 note(mut s.events, "Failed: $why")
             }
-            .Progress { .. } => ()
+            _ => ()
         }
 
         .SocketUrl(text) => s.socket_url = text
         .Connect => {
             s.talk = []
-            s.socket = cmds.connect(swiftui.SocketRequest { url: s.socket_url.clone(), reconnect: true }, .Talking)
+            s.socket = cmds.connect(swiftui.SocketRequest { url: s.socket_url.clone(), reconnect: true }, .Said(.Pending))
         }
         .Disconnect => {
             cmds.cancel(s.socket)
@@ -186,6 +167,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.open = false
                 note(mut s.talk, "Failed: $why")
             }
+            .Pending => ()
         }
         .Draft(text) => s.draft = text
         .Say => {
@@ -193,14 +175,8 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             note(mut s.talk, "→ ${s.draft}")
             s.draft = ""
         }
-        .Downloading | .Listening | .Talking => () // Tags; `update` never gets one.
     }
 }
-
-priv fn download_url(move text: str) -> Msg { .DownloadUrl(text) }
-priv fn stream_url(move text: str) -> Msg { .StreamUrl(text) }
-priv fn socket_url(move text: str) -> Msg { .SocketUrl(text) }
-priv fn draft(move text: str) -> Msg { .Draft(text) }
 
 priv fn log(lines: Vec<str>) -> swiftui.View<Msg> {
     .Styled(.Text(std.text.join(lines, "\n")), [.Font(.Callout), .Foreground(.Secondary)])
@@ -209,36 +185,25 @@ priv fn log(lines: Vec<str>) -> swiftui.View<Msg> {
 pub fn view(s: State) -> swiftui.View<Msg> {
     .Form([
         .Section("Download", [
-            .Row([.Field("Address", s.download_url.clone(), download_url), if s.download == 0 { .Button("Download", .Download) } else { .Button("Stop", .StopDownload) }]),
+            .Row([.Field("Address", s.download_url.clone(), { move t => .DownloadUrl(t) }), if s.download == 0 { .Button("Download", .Download) } else { .Button("Stop", .StopDownload) }]),
             .Progress(if s.download == 0 && s.fraction.is_none() { .Some(0.0) } else { s.fraction }),
             .Text(s.download_status.clone()),
         ]),
         .Section("Event stream", [
-            .Row([.Field("Address", s.stream_url.clone(), stream_url), if s.stream == 0 { .Button("Listen", .Listen) } else { .Button("Stop", .StopListening) }]),
+            .Row([.Field("Address", s.stream_url.clone(), { move t => .StreamUrl(t) }), if s.stream == 0 { .Button("Listen", .Listen) } else { .Button("Stop", .StopListening) }]),
             log(s.events),
         ]),
         .Section("WebSocket", [
-            .Row([.Field("Address", s.socket_url.clone(), socket_url), if s.socket == 0 { .Button("Connect", .Connect) } else { .Button("Disconnect", .Disconnect) }]),
-            .Row([.Field("Message", s.draft.clone(), draft), .Styled(.Button("Send", .Say), [.Disabled(!s.open)])]),
+            .Row([.Field("Address", s.socket_url.clone(), { move t => .SocketUrl(t) }), if s.socket == 0 { .Button("Connect", .Connect) } else { .Button("Disconnect", .Disconnect) }]),
+            .Row([.Field("Message", s.draft.clone(), { move t => .Draft(t) }), .Styled(.Button("Send", .Say), [.Disabled(!s.open)])]),
             log(s.talk),
         ]),
     ])
 }
 
-@c_fn("live_call")
-pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
-
-priv extern service Callbacks {
-    @c_symbol("live_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
-/// Starts the app: `main` calls it on the Mac, `ios/app/Start.swift` on the iPhone.
-@export("live_start")
-pub fn launch() {
-    provide { swiftui.Sys, Callbacks, foundation.Live } {
+pub fn main() {
+    provide { swiftui.Live, foundation.Live } {
         let folder = "${foundation.caches_dir()}/dev.bloodswift.live"
-        swiftui.run<State, Msg>("Blood live", start(move folder), swiftui.Cmds.new<Msg>(), Callbacks.call())
+        swiftui.run("Live", start(move folder), view, update)
     }
 }
-
-pub fn main() { launch() }

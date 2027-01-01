@@ -2,7 +2,7 @@
 namespace appkit
 
 test "text survives a private pasteboard, and each write is counted" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         let board = Pasteboard.unique()
         defer board.release_globally()
         assert board.read() is .None
@@ -16,7 +16,7 @@ test "text survives a private pasteboard, and each write is counted" {
 }
 
 test "pasteboards with the same name share their contents" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         let first = Pasteboard.unique()
         defer first.release_globally()
         let .Named(name) = first else { assert false; return }
@@ -26,7 +26,7 @@ test "pasteboards with the same name share their contents" {
 }
 
 test "screens have believable sizes" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         let found = screens()?
         assert !found.is_empty()
         for s in found {
@@ -38,7 +38,7 @@ test "screens have believable sizes" {
 }
 
 test "the Dock badge is kept and cleared" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         set_dock_badge("7")?
         assert dock_badge()? == "7"
         set_dock_badge("")?
@@ -47,7 +47,7 @@ test "the Dock badge is kept and cleared" {
 }
 
 test "Finder is installed and running" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         assert (app_path("com.apple.finder") ?? "") == "/System/Library/CoreServices/Finder.app"
         assert app_path("invalid.no.such.app") is .None
         assert running_apps().contains("Finder")
@@ -55,7 +55,7 @@ test "Finder is installed and running" {
 }
 
 test "nothing is opened for a missing file or a URL without a scheme" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         assert !open_url("") && !open_url("no scheme here") && !open_url("https://a\0b")
         assert !reveal_in_finder("") && !reveal_in_finder("/no/such/file")
     }
@@ -70,7 +70,7 @@ priv fn type_count(extensions: Vec<str>) -> u64 needs { Sys, foundation.StringSy
 }
 
 test "extensions become content types, and malformed ones are named" {
-    provide { Live } {
+    provide { foundation.ObjC, foundation.Live, Live } {
         assert type_count([])? == 0
         assert type_count(["png", "txt", "made-up-kind"])? == 3
         for bad in ["", ".png", "tar.gz", "a/b"] {

@@ -1,0 +1,22 @@
+namespace swiftui
+
+@derive(Eq, Show, swiftui.Message)
+@swiftui.Message(perform: slow)
+priv enum Derived {
+    Plain
+    Page(str, Response)
+    Named { response: Response, at: u64 }
+    Chat(SocketEvent)
+    Work(u64)
+}
+
+priv fn slow(move m: Derived) -> Derived from {} { match move m { .Work(n) => .Work(n * 2), other => other } }
+
+test "a derived message takes its own reply and keeps the rest" {
+    assert Message.receive<Derived>(.Page("a", .Pending), .Failed("x")) == .Page("a", .Failed("x"))
+    assert Message.receive<Derived>(.Named { response: .Pending, at: 3 }, .Part([1u8])) == .Named { response: .Part([1u8]), at: 3 }
+    assert Message.receive<Derived>(.Plain, .Failed("x")) == .Plain
+    assert Message.receive<Derived>(.Chat(.Pending), .Failed("x")) == .Chat(.Pending)
+    assert Message.socket<Derived>(.Chat(.Pending), .Opened) == .Chat(.Opened)
+    assert Message.perform<Derived>(.Work(4)) == .Work(8)
+}

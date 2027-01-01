@@ -14,6 +14,7 @@ priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             }
             .Reply(r) => "reply ${r.status} ${r.text()}"
             .Failed(why) => "failed $why"
+            .Pending => "pending"
         })
         .Said(event) => match move event {
             .Opened => {
@@ -47,28 +48,24 @@ priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 if losses == 3 { cmds.cancel(1) }
             }
             .Failed(why) => s.events.push("failed $why")
+            .Pending => ()
         }
         _ => ()
     }
 }
 
-@c_fn("live_test_call")
-pub fn on_test_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, script) }
-
-priv extern service TestCalls {
-    @c_symbol("live_test_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
-}
-
 /// Everything that arrived before the commands in `cmds` ended.
-priv fn play(move cmds: swiftui.Cmds<Msg>) -> Vec<str> needs { swiftui.Sys, TestCalls } {
-    let app = swiftui.open<State, Msg>(start(move "/nowhere"), move cmds)
-    assert swiftui.settle(app, TestCalls.call(), 8000) == 0
-    std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state.events.clone()
+priv fn play(move cmds: swiftui.Cmds<Msg>) -> Vec<str> needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
+    let app = swiftui.App.with<State, Msg>(start(move "/nowhere"), move cmds)
+    assert swiftui.settle(move swiftui.Sys.turns() { op, arg =>
+        app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => script(mut s, move m, mut c) })
+    }, 8000) == 0
+    app.finish().events.clone()
 }
 
-priv fn fetch(move r: swiftui.HttpRequest) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+priv fn fetch(move r: swiftui.HttpRequest) -> Vec<str> needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
     let cmds = swiftui.Cmds.new<Msg>()
-    let _ = cmds.fetch(r, .Listening)
+    let _ = cmds.fetch(r, .Heard(.Pending))
     play(move cmds)
 }
 
@@ -103,7 +100,7 @@ priv fn drip(listener: std.os.Fd, head: str, pieces: Vec<Vec<u8>>, pause: u64) -
 }
 
 test "a streamed reply arrives while the server is still sending" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let url = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}/"
@@ -134,7 +131,7 @@ test "a streamed reply arrives while the server is still sending" {
 }
 
 test "progress rises to the size the server gave" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let dir = std.r#test.TempDir.with_prefix("bloodswift-live")?
@@ -264,16 +261,16 @@ priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.
     log
 }
 
-priv fn connect(port: u16, first: str, reconnect: bool = false) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+priv fn connect(port: u16, first: str, reconnect: bool = false) -> Vec<str> needs { swiftui.Sys, objc.BlockSys, objc.BlockRuntime } {
     let cmds = swiftui.Cmds.new<Msg>()
-    let id = cmds.connect(swiftui.SocketRequest { url: "ws://127.0.0.1:$port/", headers: [swiftui.Header { name: "X-Token", value: "abc" }], reconnect }, .Talking)
+    let id = cmds.connect(swiftui.SocketRequest { url: "ws://127.0.0.1:$port/", headers: [swiftui.Header { name: "X-Token", value: "abc" }], reconnect }, .Said(.Pending))
     // Before it opens, in the same batch.
     if !first.is_empty() { assert cmds.send(id, first) }
     play(move cmds)
 }
 
 test "a socket talks both ways, in order, until the server closes it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -290,7 +287,7 @@ test "a socket talks both ways, in order, until the server closes it" {
 }
 
 test "cancelling closes a socket politely, and losing one is told apart" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -317,13 +314,13 @@ test "cancelling closes a socket politely, and losing one is told apart" {
             assert got == ["failed the server answered HTTP 404, not a WebSocket"]
         }
         let cmds = swiftui.Cmds.new<Msg>()
-        let _ = cmds.connect(swiftui.SocketRequest { url: "https://example.invalid/", reconnect: true }, .Talking)
+        let _ = cmds.connect(swiftui.SocketRequest { url: "https://example.invalid/", reconnect: true }, .Said(.Pending))
         assert play(move cmds) == ["failed not a ws or wss address: https://example.invalid/"]
     }
 }
 
 test "a socket comes back after the connection drops or the server restarts" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?
@@ -346,7 +343,7 @@ test "a socket comes back after the connection drops or the server restarts" {
 }
 
 test "a socket keeps trying to open, unless the server refuses it" {
-    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Live } {
         let listener = listen()?
         defer std.sys.Net.close_quiet(move listener)
         let port = std.sys.Net.local_port(listener)?

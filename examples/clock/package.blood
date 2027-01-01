@@ -2,6 +2,6 @@
 Package {
     name: "clock"
     entry: "clock.main"
-    deps: [Dep { name: "swiftui", allow_ffi: true }]
-    ffi: Ffi { symbols: ["clock_*"] }
+    deps: [Dep { name: "swiftui", allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {}
 }

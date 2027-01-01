@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds an example for an iPhone, then signs, installs and launches it.
-#   ios/build.sh [APP]              APP is a folder in examples/ that exports APP_start; default: todo
+#   ios/build.sh [APP]              APP is a folder in examples/; default: todo
 #   ios/build.sh --unsigned [APP]   build only, no account or phone needed
 # Optional: DEVICE=<udid> (default: the first iPhone), BUNDLE_ID=<id>,
 # TEAM_ID=<id> (default: the team on your signing certificate).
@@ -12,8 +12,7 @@ die() { printf '%s\n' "$@" >&2; exit 1; }
 unsigned=
 if [ "${1:-}" = --unsigned ]; then unsigned=1; shift; fi
 name=${1:-todo}
-grep -qs "@export(\"${name}_start\")" "../examples/$name/main.blood" ||
-  die "examples/$name/main.blood doesn't export ${name}_start. See examples/todo."
+[ -f "../examples/$name/main.blood" ] || die "There is no examples/$name/main.blood."
 
 if [ -z "$unsigned" ]; then
   security find-identity -v -p codesigning | grep -q 'Apple Development' ||
@@ -29,10 +28,15 @@ if [ -z "$unsigned" ]; then
   bundle=${BUNDLE_ID:-dev.bloodswift.$name}
 fi
 
-mkdir -p build
-(cd "../examples/$name" &&
-  blood build "$name" --emit staticlib --target ios-arm64 --emit-header ../../ios/build/blood.h -o ../../ios/build/libapp.a)
-printf '#include "blood.h"\nstatic inline void app_start(void) { %s_start(); }\n' "$name" >build/app.h
+# An iPhone app starts in Swift, so Blood's `main` needs a C name. It gets one in a copy of the app.
+mkdir -p build/src/examples
+rsync -a --delete --exclude lib ../swiftui ../foundation ../security ../appkit ../package.lock build/src/
+rsync -a --delete --exclude '*_tests.blood' "../examples/$name/" build/src/examples/app/
+echo 'Workspace { members: ["swiftui", "foundation", "security", "appkit", "examples/app"] }' >build/src/workspace.blood
+printf 'namespace %s\n\n@export("app_start")\npub fn app_start() { main() }\n' "$name" >build/src/examples/app/app_start.blood
+sed -i '' 's/ffi: Ffi {}/ffi: Ffi { symbols: ["app_start"] }/' build/src/examples/app/package.blood
+(cd build/src/examples/app &&
+  blood build "$name" --emit staticlib --target ios-arm64 --emit-header ../../../app.h -o ../../../libapp.a)
 
 # The linker warns that Blood's objects are for iOS 17.4; app/Wait.c covers what that needs.
 product=$(printf %s "$name" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf %s "$name" | cut -c2-)

@@ -1,9 +1,8 @@
 namespace foundation
 
-/// Everything this package needs: `provide { foundation.Live } { .. }`.
-/// Blood refuses a service provided twice, and `appkit.Live` brings some of these. Beside it, name
-/// only what is missing, such as `foundation.DefaultsSys`.
-pub bundle Live = {
-    ProcessSys, DefaultsSys, BundleSys, LocaleSys, DateSys, DirectorySys, StringSys,
-    objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
-}
+/// This package's services: `provide { swiftui.Live, foundation.Live } { .. }`. A program without
+/// `swiftui.Live`, which brings the Objective-C runtime, adds [[ObjC]].
+pub bundle Live = { ProcessSys, DefaultsSys, BundleSys, LocaleSys, DateSys, DirectorySys, StringSys }
+
+/// The Objective-C runtime, for programs without `swiftui.Live`.
+pub bundle ObjC = { objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool }

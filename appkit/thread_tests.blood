@@ -11,7 +11,7 @@ priv extern service Queue {
 }
 
 test "a UI call off the main thread fails instead of crashing" {
-    provide { Live, Queue, objc.BlockSys, objc.DarwinBlockRuntime } {
+    provide { foundation.ObjC, foundation.Live, Live, Queue, objc.BlockSys, objc.DarwinBlockRuntime } {
         // The block cannot return anything, so it leaves what happened on a private pasteboard.
         let result = Pasteboard.Named("bloodswift.appkit.off-main-thread-test")
         result.release_globally()
