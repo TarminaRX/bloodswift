@@ -1,0 +1,9 @@
+namespace foundation
+
+/// Everything this package needs: `provide { foundation.Live } { .. }`.
+/// Blood refuses a service provided twice, and `appkit.Live` brings some of these. Beside it, name
+/// only what is missing, such as `foundation.DefaultsSys`.
+pub bundle Live = {
+    ProcessSys, DefaultsSys, BundleSys, LocaleSys, DateSys, DirectorySys, StringSys,
+    objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+}

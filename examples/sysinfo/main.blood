@@ -1,0 +1,62 @@
+namespace sysinfo
+
+fn machine() needs {
+    foundation.ProcessSys, foundation.BundleSys, foundation.LocaleSys, foundation.DateSys,
+    foundation.DirectorySys, foundation.StringSys, std.sys.Clock, std.sys.Stdio,
+    objc.AutoreleasePool, objc.ObjcArc,
+} {
+    let info = foundation.process_info()
+    let v = info.os_version
+    let now = std.time.wall_ns() / 1000000000
+    let languages = std.text.join(foundation.preferred_languages(), ", ")
+    std.sys.Stdio.eprintln("Host:         ${foundation.host_name()}")
+    std.sys.Stdio.eprintln("macOS:        ${v.major}.${v.minor}.${v.patch}")
+    std.sys.Stdio.eprintln("Processors:   ${info.processor_count}")
+    std.sys.Stdio.eprintln("Memory:       ${info.physical_memory / 1073741824} GB")
+    std.sys.Stdio.eprintln("Awake for:    ${info.uptime.to_u64() / 60} min since boot")
+    std.sys.Stdio.eprintln("Thermal:      ${info.thermal_state}, low power: ${info.low_power_mode}")
+    std.sys.Stdio.eprintln("Locale:       ${foundation.locale_identifier()} (${languages})")
+    std.sys.Stdio.eprintln("Now:          ${foundation.format_date(now, .Full, .Short)}")
+    std.sys.Stdio.eprintln("App support:  ${foundation.application_support_dir()}")
+    std.sys.Stdio.eprintln("Caches:       ${foundation.caches_dir()}")
+    std.sys.Stdio.eprintln("Documents:    ${foundation.documents_dir()}")
+    let bundle = foundation.main_bundle()
+    std.sys.Stdio.eprintln("Bundle:       ${bundle.identifier ?? "none (not an .app)"} ${bundle.version ?? ""}")
+}
+
+/// Stores a random token in the keychain, reads it back and deletes it. The token is never
+/// printed.
+fn keychain_round_trip() -> bool needs { security.KeychainSys, security.RandomSys, std.sys.Stdio } fails { security.SecurityError } {
+    let service = "dev.bloodswift.sysinfo"
+    let token = std.crypto.Secret.new(security.random_bytes(32)?)
+    defer std.crypto.Secret.wipe(move token)
+    let account = std.enc.hex_str(security.random_bytes(4)?)
+    std.crypto.Secret.with_bytes(token) { bytes => security.set_password(service, account, bytes)? }
+    defer {
+        try { security.delete_password(service, account)? } catch {
+            e => std.sys.Stdio.eprintln("Keychain:     could not delete the demo item: $e")
+        }
+    }
+    let stored = security.get_password(service, account)?
+    let same = std.crypto.Secret.with_bytes(stored) { got =>
+        std.crypto.Secret.with_bytes(token) { sent => std.crypto.ct_eq(got, sent) }
+    }
+    std.crypto.Secret.wipe(move stored)
+    same
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Clock } {
+    provide { foundation.Live, security.KeychainSys, security.RandomSys } {
+        machine()
+        try {
+            let ok = keychain_round_trip()?
+            std.sys.Stdio.eprintln("Keychain:     ${if ok { "round trip ok" } else { "read back something else" }}")
+            if ok { 0 } else { 1 }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln("Keychain:     $e")
+                1
+            }
+        }
+    }
+}

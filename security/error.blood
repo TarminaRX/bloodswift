@@ -1,0 +1,23 @@
+namespace security
+
+@derive(Copy, Eq, Show)
+pub enum SecurityError {
+    /// No such item.
+    NotFound,
+    /// The keychain is locked, or the user or its access list refused this program.
+    Denied,
+    /// A service or account that is empty or holds a NUL. The keychain can take an empty one to
+    /// mean any item, so it is never passed on.
+    InvalidName,
+    /// Any other `OSStatus`. `security error <code>` explains it.
+    Status(i32),
+}
+
+priv fn check(status: i32) fails { SecurityError } {
+    if status == 0 { return }
+    // errSecItemNotFound
+    if status == -25300 { fail .NotFound }
+    // errSecAuthFailed, errSecUserCanceled, errSecInteractionNotAllowed, errSecInteractionRequired
+    if status == -25293 || status == -128 || status == -25308 || status == -25315 { fail .Denied }
+    fail .Status(status)
+}

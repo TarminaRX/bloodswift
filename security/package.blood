@@ -1,0 +1,11 @@
+/// Apple's Security framework from Blood: keychain passwords and secure random bytes.
+Package {
+    name: "security"
+    ffi: Ffi {
+        symbols: ["bloodswift_keychain_*", "SecRandomCopyBytes"]
+        macos: Link {
+            c_sources: ["c/keychain.c"]
+            frameworks: ["Security", "CoreFoundation"]
+        }
+    }
+}

@@ -1,0 +1,67 @@
+/// What the running process can tell about the machine it is on.
+namespace foundation
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct OsVersion { pub major: i64, pub minor: i64, pub patch: i64 }
+
+/// How hot the machine is running. Apple asks apps to do less from `Serious` up.
+@derive(Copy, Eq, Show)
+pub enum ThermalState { Nominal, Fair, Serious, Critical }
+
+@derive(Copy)
+pub struct ProcessInfo {
+    pub os_version: OsVersion
+    pub processor_count: u64
+    /// In bytes.
+    pub physical_memory: u64
+    /// Seconds since boot, not counting time asleep.
+    pub uptime: f64
+    pub low_power_mode: bool
+    pub thermal_state: ThermalState
+}
+
+@derive(Copy)
+pub struct NsProcessInfo {}
+
+pub extern service ProcessSys {
+    @objc_class("NSProcessInfo") priv fn cls() -> objc.ObjcClass
+    @objc("processInfo") priv fn current(c: objc.ObjcClass) -> objc.Id<NsProcessInfo>
+    @objc("operatingSystemVersion") priv fn os_version(p: objc.Id<NsProcessInfo>) -> OsVersion
+    @objc("processorCount") priv fn processor_count(p: objc.Id<NsProcessInfo>) -> u64
+    @objc("physicalMemory") priv fn physical_memory(p: objc.Id<NsProcessInfo>) -> u64
+    @objc("systemUptime") priv fn uptime(p: objc.Id<NsProcessInfo>) -> f64
+    @objc("isLowPowerModeEnabled") priv fn low_power(p: objc.Id<NsProcessInfo>) -> bool
+    @objc("thermalState") priv fn thermal_state(p: objc.Id<NsProcessInfo>) -> i64
+    @objc("hostName") priv fn host_name(p: objc.Id<NsProcessInfo>) -> objc.Id<objc.NsString>
+}
+
+/// A snapshot of the machine as it is now.
+pub fn process_info() -> ProcessInfo needs { ProcessSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let p = ProcessSys.current(ProcessSys.cls())
+        defer objc.end_autoreleased(move p)
+        let thermal = ProcessSys.thermal_state(p)
+        ProcessInfo {
+            os_version: ProcessSys.os_version(p),
+            processor_count: ProcessSys.processor_count(p),
+            physical_memory: ProcessSys.physical_memory(p),
+            uptime: ProcessSys.uptime(p),
+            low_power_mode: ProcessSys.low_power(p),
+            thermal_state: if thermal == 1 { .Fair } else if thermal == 2 { .Serious }
+                else if thermal == 3 { .Critical } else { .Nominal },
+        }
+    }
+}
+
+/// The network name, such as `Ada-MacBook.local`. Apart from `process_info` because looking it
+/// up can block.
+pub fn host_name() -> str needs { ProcessSys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let p = ProcessSys.current(ProcessSys.cls())
+        defer objc.end_autoreleased(move p)
+        let name = ProcessSys.host_name(p)
+        defer objc.end_autoreleased(move name)
+        from_ns(name)
+    }
+}

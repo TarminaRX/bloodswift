@@ -1,0 +1,14 @@
+/// Random bytes fit for keys and tokens, from `SecRandomCopyBytes`.
+/// `std.sys.Random` is as secure; use that where a test needs to fix the bytes.
+namespace security
+
+pub extern service RandomSys {
+    priv fn copy_bytes(generator: u64, count: u64, @ptr mut out: [u8]) -> i32 = "SecRandomCopyBytes"
+}
+
+pub fn random_bytes(count: u64) -> Vec<u8> needs { RandomSys } fails { SecurityError } {
+    let out: Vec<u8> = Vec.filled(count, 0)
+    // Generator 0 is `kSecRandomDefault`.
+    if count > 0 { check(RandomSys.copy_bytes(0, count, mut out))? }
+    out
+}

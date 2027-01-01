@@ -1,0 +1,32 @@
+/// Dates and times written the way the user's region writes them. For storage or exchange use
+/// `std.time.format_rfc3339` instead.
+namespace foundation
+
+/// How much to spell out. `Omit` leaves that part out.
+@derive(Copy, Eq, Show)
+pub enum DateStyle { Omit, Short, Medium, Long, Full }
+
+@derive(Copy)
+pub struct NsDate {}
+
+pub extern service DateSys {
+    @objc_class("NSDate") priv fn cls() -> objc.ObjcClass
+    @objc("dateWithTimeIntervalSince1970:") priv fn since_1970(c: objc.ObjcClass, secs: f64) -> objc.Id<NsDate>
+    @objc_class("NSDateFormatter") priv fn formatter() -> objc.ObjcClass
+    @objc("localizedStringFromDate:dateStyle:timeStyle:") priv fn localized(c: objc.ObjcClass, date: objc.Id<NsDate>, date_style: u64, time_style: u64) -> objc.Id<objc.NsString>
+}
+
+priv fn style_code(s: DateStyle) -> u64 {
+    match s { .Omit => 0, .Short => 1, .Medium => 2, .Long => 3, .Full => 4 }
+}
+
+/// `unix_secs` in the user's locale and time zone.
+pub fn format_date(unix_secs: i64, date: DateStyle, time: DateStyle) -> str needs { DateSys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let when = DateSys.since_1970(DateSys.cls(), unix_secs.to_f64())
+        defer objc.end_autoreleased(move when)
+        let text = DateSys.localized(DateSys.formatter(), when, style_code(date), style_code(time))
+        defer objc.end_autoreleased(move text)
+        from_ns(text)
+    }
+}

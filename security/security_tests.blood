@@ -1,0 +1,110 @@
+namespace security
+
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn reads(service: str, account: str, want: [u8]) -> bool needs { KeychainSys } fails { SecurityError } {
+    let secret = get_password(service, account)?
+    let ok = std.crypto.Secret.with_bytes(secret) { got => same(got, want) }
+    std.crypto.Secret.wipe(move secret)
+    ok
+}
+
+/// `security`'s view of the item's attributes. It is never asked for the secret, which would
+/// make macOS show a dialog.
+priv fn listed(service: str) -> str needs { std.sys.Process } {
+    let cmd = std.sys.command("/usr/bin/security")
+    std.sys.arg(mut cmd, "find-generic-password")
+    std.sys.arg(mut cmd, "-s")
+    std.sys.arg(mut cmd, service)
+    try { std.sys.Process.run(cmd)?.stdout.clone() } catch { _ => "" }
+}
+
+/// Every keychain call against `service`, returning what went wrong first. It returns rather
+/// than asserts so the caller can still delete the items.
+priv fn exercise(service: str) -> str needs { KeychainSys, std.sys.Process } fails { SecurityError } {
+    let missing = try { reads(service, "user", [])?; false } catch { SecurityError.NotFound => true, _ => false }
+    if !missing { return "get before set" }
+
+    set_password(service, "user", std.bytes.of_str("hunter2 👋"))?
+    if !reads(service, "user", std.bytes.of_str("hunter2 👋"))? { return "first value" }
+    if !listed(service).contains("\"acct\"<blob>=\"user\"") { return "security does not list it" }
+
+    // Replacing, with binary data, then nothing, then more than the first buffer holds.
+    set_password(service, "user", [0u8, 255, 0])?
+    if !reads(service, "user", [0u8, 255, 0])? { return "binary" }
+    set_password(service, "user", [])?
+    if !reads(service, "user", [])? { return "empty" }
+    let long: Vec<u8> = Vec.filled(5000, 7)
+    set_password(service, "user", long)?
+    if !reads(service, "user", long)? { return "long" }
+
+    // A second account is a second item.
+    set_password(service, "other", std.bytes.of_str("b"))?
+    if !reads(service, "other", std.bytes.of_str("b"))? || !reads(service, "user", long)? { return "accounts" }
+
+    for n in 0..100 {
+        let value = "value ${n}"
+        set_password(service, "user", std.bytes.of_str(value))?
+        if !reads(service, "user", std.bytes.of_str(value))? { return "loop" }
+    }
+
+    delete_password(service, "user")?
+    let gone = try { reads(service, "user", [])?; false } catch { SecurityError.NotFound => true, _ => false }
+    if !gone { return "get after delete" }
+    let twice = try { delete_password(service, "user")?; false } catch { SecurityError.NotFound => true, _ => false }
+    if !twice { return "delete twice" }
+    if !reads(service, "other", std.bytes.of_str("b"))? { return "delete took another account" }
+    ""
+}
+
+test "a password is stored, replaced, read and deleted" {
+    provide { KeychainSys, RandomSys, std.sys.SystemProcess } {
+        let service = "dev.bloodswift.tests.${std.enc.hex_str(random_bytes(8)?)}"
+        let failed = try { exercise(service)? } catch { e => "$e" }
+        try { delete_password(service, "user")? } catch { _ => () }
+        try { delete_password(service, "other")? } catch { _ => () }
+        assert failed == ""
+        assert listed(service) == ""
+    }
+}
+
+test "empty and NUL names are refused before reaching the keychain" {
+    provide { KeychainSys } {
+        for name in ["", "a\0b"] {
+            let set = try { set_password(name, "a", [])?; false } catch { SecurityError.InvalidName => true, _ => false }
+            let get = try { reads("dev.bloodswift.tests.unused", name, [])?; false } catch { SecurityError.InvalidName => true, _ => false }
+            let delete = try { delete_password(name, "a")?; false } catch { SecurityError.InvalidName => true, _ => false }
+            assert set && get && delete
+        }
+    }
+}
+
+test "statuses become typed errors" {
+    let cases: [i32; 6] = [-25300, -25293, -128, -25308, -25315, -50]
+    let want = ["NotFound", "Denied", "Denied", "Denied", "Denied", "Status"]
+    for i in 0..6 {
+        let got = try { check(cases[i])?; "ok" } catch {
+            SecurityError.NotFound => "NotFound",
+            SecurityError.Denied => "Denied",
+            SecurityError.InvalidName => "InvalidName",
+            SecurityError.Status(_) => "Status",
+        }
+        assert got == want[i]
+    }
+}
+
+test "random bytes come in the length asked for and differ" {
+    provide { RandomSys } {
+        assert random_bytes(0)?.is_empty()
+        let first = random_bytes(32)?
+        let second = random_bytes(32)?
+        assert first.len() == 32 && second.len() == 32 && !same(first, second)
+        for _ in 0..1000 { assert random_bytes(16)?.len() == 16 }
+    }
+}

@@ -2,46 +2,90 @@
 
 # bloodswift
 
-Apple frameworks from [Blood](https://blood-lang.org/). Early experiments, inspired by
-[rswift](https://github.com/eugenehp/rswift) but sharing no code with it.
+Build Mac and iPhone apps in [Blood](https://blood-lang.org/), with SwiftUI and Apple's frameworks.
+Inspired by [rswift](https://github.com/eugenehp/rswift), but sharing no code with it.
 
-| Folder | What it shows |
-|---|---|
-| [`frameworks/`](frameworks) | Foundation and Metal through Objective-C, Accelerate through C, CryptoKit through a Swift shim |
-| [`swiftui/`](swiftui) | A SwiftUI to-do app whose state, logic and view are written in Blood |
+![The gallery app](assets/gallery.png)
 
-![The to-do app](assets/todo.png)
+Blood is pre-alpha, and so is this.
 
-## Run
+## Packages
+
+| Package | What it does | iPhone |
+|---|---|---|
+| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, HTTP GET | yes |
+| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | not yet |
+| [`security/`](security) | Keychain passwords, secure random bytes | not yet |
+| [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
+
+## Try it
 
 Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
 
 ```sh
-frameworks/build.sh && frameworks/demo
-swiftui/build.sh && swiftui/todo
+./build.sh                  # builds everything; run it before `blood test`
+examples/gallery/gallery    # every view and style
+examples/clock/clock        # a timer, background work and a web request
+examples/todo/todo          # a to-do list
+examples/dialog/dialog      # alerts and file panels from a SwiftUI app
+examples/desktop/desktop    # AppKit from the command line
+examples/sysinfo/demo       # Foundation and the keychain
+examples/frameworks/demo    # Metal, Accelerate and CryptoKit, called directly
 ```
 
-Run `blood test` inside either folder, after its `build.sh`.
+## Writing an app
 
-## How the SwiftUI app works
+An app is a state, a message type, and two functions: `update` changes the state, `view` describes the
+screen. [`examples/todo/main.blood`](examples/todo/main.blood) is a whole app in under 80 lines.
 
-1. `view(state)` in `main.blood` describes the screen as a tree of `View<Msg>`.
-2. Blood sends that tree to Swift as JSON. `swift/Renderer.swift` draws it with real SwiftUI views.
-3. A click or keystroke goes back to Blood with the node's id. Blood finds that node's message,
-   runs `update`, and Swift redraws.
+```blood
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Start => {
+            cmds.cancel(s.timer) // in case it is already running
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Tick => {
+            s.seconds += 1
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Stop => cmds.cancel(s.timer)
+    }
+}
 
-Swift keeps no app state.
+pub fn view(s: State) -> swiftui.View<Msg> {
+    .Row([
+        .Styled(.Text("${s.seconds} seconds"), [.Font(.Title)]),
+        .Button("Start", .Start),
+        .Button("Stop", .Stop),
+    ])
+}
+```
+
+Blood sends the view to Swift as JSON, and Swift draws it with real SwiftUI views. A click goes back to
+Blood, which finds its message and runs `update`. Swift keeps no app state.
+
+To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
+
+## On an iPhone
+
+`ios/build.sh` builds the to-do app, then signs, installs and opens it. It needs iOS 17 or later, and an
+Apple ID with an "Apple Development" certificate in Xcode > Settings > Accounts. With a free account the
+app stops opening after 7 days; run the script again to renew it.
+
+Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
+phones. If a new Blood version needs more, the app will link and then fail to open.
 
 ## Known limits
 
-- **Every event redraws the whole tree.** A round trip, before SwiftUI draws, takes about 0.04 ms
-  with no tasks and 2.3 ms with 500 (M5, release build).
-- **Each app needs its own two exported functions.** Blood can't export generic ones.
-- **No way yet for Blood to start an update itself**, such as from a timer or a network reply.
-- **Only eight view types**, with no styling.
-- **iOS compiles and links but has never been run.** Blood builds a static library there and a
-  Swift `@main` starts the app. That variant isn't in this repo yet.
-- In `frameworks/`, run `blood check main.blood`. A bare `blood check` also checks Blood's `objc`
-  package, which fails when used from outside Blood's own repo.
-- `leaks` reports a few small blocks in a running app. They are buffers Blood keeps for reuse: the
-  count is the same after 200 and 20,000 updates.
+- **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
+  rows on an M5, before SwiftUI draws.
+- **HTTP is GET only, and text only.**
+- **Cancelling background work** hides its result but doesn't stop it.
+- **Each app exports one callback**, because Blood can't export generic functions.
+- **The keychain ties an item to the program that saved it.** Rebuilding an unsigned program can make
+  macOS ask before it reads the item again.
+- **A bare `blood check` or `blood lint` fails** on Blood's own `objc` package. Name the folders instead:
+  `blood check swiftui examples/todo`.
+- **`leaks` reports a few small blocks.** They are buffers Blood keeps for reuse, and don't grow.
+- **Not tested:** light mode, VoiceOver, and the sidebar on an iPhone.
