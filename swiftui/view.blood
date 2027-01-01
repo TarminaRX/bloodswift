@@ -35,8 +35,9 @@ pub enum View<M> {
     Divider
     Row(Vec<View<M>>)
     Column(Vec<View<M>>)
-    /// A native list of rows with stable keys, so SwiftUI can tell a moved row from a new one. It fills
-    /// the space it gets and scrolls by itself, so inside a `Scroll` or `Form` give it a `.Height`.
+    /// A scrolling column of children with stable keys, so SwiftUI can tell a moved row from a new one.
+    /// Only the rows in sight are made. With `.OnDelete`, `.OnMove`, `.Selection`, `.OnRefresh` or a
+    /// row's `.Swipe` it becomes a native list, which is dearer past a few thousand rows.
     List(Vec<Item<M>>)
     Scroll(View<M>)
     /// Grouped settings-style rows, usually of sections. It scrolls by itself.

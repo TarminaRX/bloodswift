@@ -1,1 +1,1 @@
-Workspace { members: ["swiftui", "foundation", "security", "appkit", "examples/*"] }
+Workspace { members: ["swiftui", "foundation", "security", "appkit", "examples/*"], toolchain: "0.0.25" }

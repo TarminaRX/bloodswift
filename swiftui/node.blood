@@ -2,8 +2,8 @@
 namespace swiftui
 
 /// One node as Swift reads it. `id` is the node's place in a depth-first walk. Empty fields are left
-/// out, since the whole tree is sent on every event.
-@derive(std.Json)
+/// out.
+@derive(std.Json, Eq)
 pub struct Node {
     id: u64
     /// Set on the children of a list; Swift uses `id` otherwise.

@@ -83,7 +83,7 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
     let out: Vec<Extra<Sent>> = [.Title(tag.clone())]
     for _ in 0..pick(mut seed, 4) {
         let shown = pick(mut seed, 3) != 0
-        out.push(match pick(mut seed, 21) {
+        out.push(match pick(mut seed, 22) {
             0 => .Sheet(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("sheet", tag.clone()))
             1 => .Popover(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("popover", tag.clone()))
             2 => .Alert(if shown { .Some(dialog(mut seed, depth, mut serial, "alert", tag)) } else { .None })
@@ -104,6 +104,7 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
             17 => .OnDrag(if k == 0 { dragged0 } else { dragged1 })
             18 => .OnHover(if k == 0 { hovered0 } else { hovered1 })
             19 => .OnSubmit(.Held("onSubmit", tag.clone()))
+            20 => .OnDarkMode(if k == 0 { hovered0 } else { hovered1 })
             _ => .Focused(shown, if k == 0 { focus0 } else { focus1 })
         })
     }
@@ -234,7 +235,7 @@ priv fn expected(n: Node, tag: str, ev: Event) -> Option<Sent> {
     if n.kind == "search" { return .Some(.Searched(which.clone(), ev.text.clone())) }
     if n.kind == "selection" { return .Some(.Selected(which.clone(), key)) }
     if n.kind == "onDrag" { return if ev.args.len() == 4 { .Some(.Dragged(which.clone(), drag_text(Drag { x: 1.0, y: 2.0, dx: 3.0, dy: 4.0, ended: on }))) } else { .None } }
-    if n.kind == "onHover" { return .Some(.Hovered(which.clone(), on)) }
+    if n.kind == "onHover" || n.kind == "onDarkMode" { return .Some(.Hovered(which.clone(), on)) }
     if n.kind == "focused" { return .Some(.Focus(which.clone(), on)) }
     .None
 }
@@ -305,7 +306,7 @@ test "every node of a random tree gets its own control's message" {
     }
     // The generator must not have degenerated into bare labels, and every kind that sends was tried.
     assert controls > 1000
-    assert kinds.len() == 28
+    assert kinds.len() == 29
 }
 
 test "styles ride on their view, in order, without taking a number" {

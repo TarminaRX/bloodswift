@@ -1,7 +1,7 @@
-/// A SwiftUI app that calls AppKit from `update`.
+/// A SwiftUI app that opens AppKit dialogs from `update`.
 Package {
     name: "dialog"
     entry: "dialog.main"
-    deps: [Dep { name: "swiftui", allow_ffi: true }, Dep { name: "foundation", allow_ffi: true }, Dep { name: "appkit", allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    deps: [Dep { name: "swiftui", allow_ffi: true }, Dep { name: "foundation", allow_ffi: true }, Dep { name: "appkit", allow_ffi: true }]
     ffi: Ffi {}
 }

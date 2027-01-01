@@ -37,11 +37,12 @@ priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.events.push(if b.len() < 10 { "bytes ${std.enc.hex_str(b)}" } else { "bytes ${b.len()}" })
             }
             .Closed { code, reason } => s.events.push("closed $code $reason")
-            .Lost { retry_ms, .. } => {
+            .Lost { why, retry_ms } => {
                 assert retry_ms <= 30000
                 // Refused while the connection is down.
                 let sent = cmds.send(1, "lost")
                 s.events.push("lost $sent")
+                assert !why.is_empty() && !why.contains("\u{FFFD}")
                 // Three in a row is enough for these tests.
                 let losses: u64 = 0
                 for e in s.events { if e.starts_with("lost") { losses += 1 } }
@@ -228,10 +229,8 @@ priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.
             std.sys.Net.send(client, frame(138, payload))?
             continue
         }
-        if first == 138 {
-            log.push("pong")
-            continue
-        }
+        // The answer to this server's ping, which can come between any two messages.
+        if first == 138 { continue }
         let text = std.text.from_utf8_lossy(payload)
         if first == 136 {
             log.push("closed ${if payload.len() >= 2 { payload[0].to_u64() * 256 + payload[1].to_u64() } else { 0 }}")
@@ -250,7 +249,15 @@ priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.
                 std.sys.Net.send(client, frame(130, big))?
             }
             "close" => std.sys.Net.send(client, frame(136, [15u8, 161, 'd', 'o', 'n', 'e']))?
-            "restart" => std.sys.Net.send(client, frame(136, [3u8, 244]))? // 1012
+            "restart" => {
+                std.sys.Net.send(client, frame(136, [3u8, 244]))? // 1012
+                // Messages already on their way get no answer: the client may be gone.
+                while true {
+                    let rest: Vec<u8> = []
+                    let next = (try read_frame(client, mut rest)).ok() ?? 0
+                    if next == 0 || next == 136 { return log }
+                }
+            }
             "ask" => std.sys.Net.send(client, frame(129, std.bytes.of_str("bye?")))?
             "drop" => return log
             "last" => ()

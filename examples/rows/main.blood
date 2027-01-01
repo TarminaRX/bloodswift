@@ -1,0 +1,73 @@
+/// A long list that changes, to see what an update costs.
+namespace rows
+
+pub struct Row { key: u64, done: bool, count: u64 }
+
+pub struct State { rows: Vec<Row>, next: u64, ticks: u64 }
+
+@derive(swiftui.Message)
+pub enum Msg {
+    Top
+    Bump
+    Flip(u64)
+    Remove(u64)
+    Tick
+}
+
+pub fn start(count: u64) -> State {
+    let rows: Vec<Row> = []
+    for key in 0..count { rows.push(Row { key, done: false, count: 0 }) }
+    State { rows, next: count, ticks: 0 }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Top => {
+            s.rows.insert(0, Row { key: s.next, done: false, count: 0 }) catch { std.NotFound { .. } => () }
+            s.next += 1
+        }
+        .Bump => if !s.rows.is_empty() { s.rows[0].count += 1 }
+        .Flip(key) => {
+            for i in 0..s.rows.len() {
+                if s.rows[i].key == key { s.rows[i].done = !s.rows[i].done }
+            }
+        }
+        .Remove(key) => s.rows = s.rows.filter { r => r.key != key }
+        // Changes the count and one row, then asks for the next change.
+        .Tick => {
+            s.ticks += 1
+            if !s.rows.is_empty() { s.rows[0].count += 1 }
+            let _ = cmds.after(100, .Tick)
+        }
+    }
+}
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    let items: Vec<swiftui.Item<Msg>> = []
+    for r in s.rows {
+        items.push(swiftui.Item {
+            key: r.key,
+            view: .Row([
+                .Toggle("Row ${r.key}: ${r.count}", r.done, .Flip(r.key)),
+                .IconButton("trash", "Delete ${r.key}", .Remove(r.key)),
+            ]),
+        })
+    }
+    .Column([
+        .Row([.Button("Add at top", .Top), .Button("Change one", .Bump), .Text("${s.rows.len()} rows, ${s.ticks} ticks")]),
+        .List(move items),
+    ])
+}
+
+// Its size and whether it changes by itself come from the environment: a Mac app takes a bare argument
+// for a file to open, and then shows no window.
+pub fn main() {
+    provide { swiftui.Live, std.sys.SystemEnv } {
+        let count: u64 = 500
+        if std.sys.Env.var("ROWS") is .Some(text) {
+            count = std.num.parse_u64(text) catch { std.Malformed { .. } => 500u64, std.Overflow { .. } => 500u64 }
+        }
+        let first: Option<Msg> = if std.sys.Env.var("TICK").is_some() { .Some(.Tick) } else { .None }
+        swiftui.run("Rows", start(count), view, update, move first)
+    }
+}

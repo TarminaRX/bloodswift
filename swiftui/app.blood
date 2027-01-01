@@ -5,6 +5,7 @@ pub extern service Sys {
     priv fn run_raw(title: [u8], turns: objc.ObjcBlock<fn(u64, u64) -> u64>) = "bloodswift_ui_run"
     priv fn bench_raw(turns: objc.ObjcBlock<fn(u64, u64) -> u64>, node: u64, count: u64) -> u64 = "bloodswift_ui_bench"
     priv fn settle_raw(turns: objc.ObjcBlock<fn(u64, u64) -> u64>, limit: u64) -> u64 = "bloodswift_ui_settle"
+    priv fn mirror_raw(turns: objc.ObjcBlock<fn(u64, u64) -> u64>, steps: u64, spoil: u64) -> u64 = "bloodswift_ui_mirror"
     /// The message Swift has for this turn: copied into `out` if it fits; returns its length.
     priv fn read(mut out: [u8]) -> u64 = "bloodswift_ui_read"
     priv fn write(bytes: [u8]) = "bloodswift_ui_write"
@@ -47,8 +48,10 @@ pub fn run<S: std.Storable, M: Message + std.Portable + std.Storable + std.Clone
 @derive(Copy)
 pub struct App<S, M> { priv raw: u64 }
 
-/// What an app keeps between turns. Only the main thread touches it.
-priv struct Inside<S, M> { state: S, cmds: Cmds<M>, first: Option<M> }
+/// What an app keeps between turns. Only the main thread touches it. `sent` is the tree Swift holds, to
+/// send only what changes next, and `rev` counts what was sent. A view can't be kept here: it holds
+/// functions.
+priv struct Inside<S, M> { state: S, cmds: Cmds<M>, first: Option<M>, sent: Option<Node> = .None, rev: u64 = 0 }
 
 pub fn App.new<S: std.Storable, M: std.Storable>(move state: S, move first: Option<M> = .None) -> App<S, M> {
     App<S, M> { raw: std.hot.box_new<Inside<S, M>>(Inside { state, cmds: Cmds.new<M>(), first }) }
@@ -78,18 +81,19 @@ pub fn App.turn<S: std.Storable, M: Message + std.Portable + std.Storable + std.
     update: |mut S, move M, mut Cmds<M>| -> (),
 ) -> u64 needs { Sys } {
     match op {
-        // Draw: the view as JSON.
+        // Draw: what Swift lacks of the view, or all of it if `arg` isn't 0.
         0 => {
-            let json = std.hot.with_box_mut<Inside<S, M>, str>(a.raw, |mut i: Inside<S, M>| -> str {
+            let bytes = std.hot.with_box_mut<Inside<S, M>, std.bytes.Bytes>(a.raw, |mut i: Inside<S, M>| -> std.bytes.Bytes {
                 let first = std.mem.replace(mut i.first, .None)
-                if first is .Some(_) {
-                    let .Some(m) = first else { return "" }
-                    update(mut i.state, move m, mut i.cmds)
-                }
+                if move first is .Some(m) { update(mut i.state, move m, mut i.cmds) }
                 let at: u64 = 0
-                std.json.encode<Node>(to_node<M>(view(i.state), mut at))
+                let next = to_node<M>(view(i.state), mut at)
+                let out = frame(mut i.sent, move next, at, i.rev + 1, arg != 0)
+                if out.len() > 0 { i.rev += 1 }
+                out
             })
-            Sys.write(std.bytes.of_str(json))
+            if bytes.len() == 0 { return 0 }
+            Sys.write(bytes.view_of())
             1
         }
         // The user touched something.
@@ -158,4 +162,12 @@ pub fn bench(move turns: objc.ObjcBlock<fn(u64, u64) -> u64>, node: u64, count: 
 pub fn settle(move turns: objc.ObjcBlock<fn(u64, u64) -> u64>, limit: u64) -> u64 needs { Sys, objc.BlockSys, objc.BlockRuntime } {
     defer objc.block_release(move turns)
     Sys.settle_raw(turns, limit)
+}
+
+/// For tests: presses node 1 `steps` times and checks after each that Swift's tree is the view. Every
+/// `spoil`th press first damages Swift's tree. Returns the failed checks in the high half, and the times
+/// the whole tree was sent again in the low.
+pub fn mirror(move turns: objc.ObjcBlock<fn(u64, u64) -> u64>, steps: u64, spoil: u64) -> u64 needs { Sys, objc.BlockSys, objc.BlockRuntime } {
+    defer objc.block_release(move turns)
+    Sys.mirror_raw(turns, steps, spoil)
 }

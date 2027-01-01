@@ -1,81 +1,194 @@
-/// Nothing here shows a window, opens anything or touches the user's clipboard.
+/// Nothing here shows a window, opens anything, takes focus or touches the user's clipboard. Each
+/// `behaves_like_..` runs against the real layer and the stand-in.
 namespace appkit
 
-test "text survives a private pasteboard, and each write is counted" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        let board = Pasteboard.unique()
-        defer board.release_globally()
-        assert board.read() is .None
-        for text in ["", "plain", "héllo 👋 日本\nsecond line"] {
-            let before = board.change_count()
-            assert board.write(text)
-            assert board.change_count() > before
-            assert (board.read() ?? "nothing") == text
-        }
+/// A 2 by 1 pixel picture: one red, one green.
+priv fn picture() -> Vec<u8> {
+    b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x02\x00\x00\x00\x01\x08\x02\x00\x00\x00\x7b\x40\xe8\xdd\x00\x00\x00\x0f\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xc0\xf0\x9f\x01\x00\x07\xff\x01\xff\x01\x7f\x89\xa7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+}
+
+priv fn behaves_like_a_clipboard() needs { Clipboard } {
+    for text in ["", "plain", "héllo 👋 日本\nsecond line"] {
+        let before = Clipboard.change_count()
+        assert Clipboard.set_text(text)
+        assert Clipboard.change_count() > before
+        assert (Clipboard.text() ?? "nothing") == text
+        assert Clipboard.image() is .None && Clipboard.files().is_empty()
+    }
+    assert Clipboard.set_text("cut\0here") && (Clipboard.text() ?? "") == "cut"
+
+    let files: Vec<str> = ["/tmp/dev.bloodswift.tests.a b#1%.txt", "/usr/bin"]
+    assert Clipboard.set_files(files.clone())
+    assert Clipboard.files() == files && Clipboard.image() is .None
+    let before = Clipboard.change_count()
+    assert !Clipboard.set_files([]) && !Clipboard.set_files([""]) && !Clipboard.set_files(["/a", "b\0c"])
+    assert Clipboard.files() == files && Clipboard.change_count() == before
+
+    assert Clipboard.set_image(picture())
+    assert (Clipboard.image() ?? []) == picture()
+    assert Clipboard.text() is .None && Clipboard.files().is_empty()
+    assert !Clipboard.set_image(b"not a picture") && !Clipboard.set_image(b"")
+    assert (Clipboard.image() ?? []) == picture()
+
+    let full = Clipboard.change_count()
+    Clipboard.clear()
+    assert Clipboard.change_count() > full
+    assert Clipboard.text() is .None && Clipboard.image() is .None && Clipboard.files().is_empty()
+}
+
+/// Removes a test's pasteboard from the system.
+priv fn forget(name: str) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let board = handle(.Named(name.clone()))
+        defer objc.end_autoreleased(move board)
+        Sys.release_globally(board)
+    }
+}
+
+test "the real clipboard, on a pasteboard of its own" {
+    provide { foundation.ObjC, foundation.Live, Sys, Clipboard.Named("dev.bloodswift.tests.clipboard") } {
+        defer forget("dev.bloodswift.tests.clipboard")
+        behaves_like_a_clipboard()
+    }
+}
+
+test "the pretend clipboard" {
+    provide { Clipboard.Memory } {
+        assert Clipboard.text() is .None && Clipboard.change_count() == 0
+        behaves_like_a_clipboard()
     }
 }
 
 test "pasteboards with the same name share their contents" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        let first = Pasteboard.unique()
-        defer first.release_globally()
-        let .Named(name) = first else { assert false; return }
-        assert first.write("shared")
-        assert (Pasteboard.Named(name.clone()).read() ?? "") == "shared"
+    provide { foundation.ObjC, foundation.Live, Sys, Clipboard.Named("dev.bloodswift.tests.shared") } {
+        defer forget("dev.bloodswift.tests.shared")
+        assert Clipboard.set_text("shared")
+        provide { Clipboard.Named("dev.bloodswift.tests.shared") } { assert (Clipboard.text() ?? "") == "shared" }
     }
 }
 
-test "screens have believable sizes" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        let found = screens()?
-        assert !found.is_empty()
-        for s in found {
-            assert !s.name.is_empty() && s.scale >= 1.0
-            assert s.visible_frame.size.width > 0.0 && s.visible_frame.size.width <= s.frame.size.width
-            assert s.visible_frame.size.height > 0.0 && s.visible_frame.size.height <= s.frame.size.height
-        }
-    }
-}
-
-test "the Dock badge is kept and cleared" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        set_dock_badge("7")?
-        assert dock_badge()? == "7"
-        set_dock_badge("")?
-        assert dock_badge()? == ""
-    }
-}
-
-test "Finder is installed and running" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        assert (app_path("com.apple.finder") ?? "") == "/System/Library/CoreServices/Finder.app"
-        assert app_path("invalid.no.such.app") is .None
-        assert running_apps().contains("Finder")
-    }
-}
-
-test "nothing is opened for a missing file or a URL without a scheme" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        assert !open_url("") && !open_url("no scheme here") && !open_url("https://a\0b")
-        assert !reveal_in_finder("") && !reveal_in_finder("/no/such/file")
-    }
-}
-
-priv fn type_count(extensions: Vec<str>) -> u64 needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } fails { BadExtension } {
+/// Puts only a TIFF of `picture` on the pasteboard, as Preview does.
+priv fn copy_as_tiff(name: str) needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
-        let types = content_types(extensions)?
+        let board = handle(.Named(name.clone()))
+        defer objc.end_autoreleased(move board)
+        let png = picture()
+        let data = Sys.new_data(Sys.data_class(), png, png.len())
+        defer objc.end_autoreleased(move data)
+        let .Some(rep) = Sys.image_rep(Sys.bitmap_class(), data) else { assert false; return }
+        defer objc.end_autoreleased(move rep)
+        let none = Sys.dictionary(Sys.dictionary_class())
+        defer objc.end_autoreleased(move none)
+        let .Some(tiff) = Sys.encode(rep, 0, none) else { assert false; return }
+        defer objc.end_autoreleased(move tiff)
+        let _ = Sys.clear(board)
+        with_ns(TIFF) { kind => assert Sys.set_data(board, tiff, kind) }
+    }
+}
+
+test "a picture copied as TIFF is read as PNG" {
+    provide { foundation.ObjC, foundation.Live, Sys, Clipboard.Named("dev.bloodswift.tests.tiff") } {
+        defer forget("dev.bloodswift.tests.tiff")
+        copy_as_tiff("dev.bloodswift.tests.tiff")
+        let .Some(png) = Clipboard.image() else { assert false; return }
+        assert is_png(png)
+    }
+}
+
+priv fn behaves_like_screens() needs { Screens } {
+    let found = Screens.all()
+    assert !found.is_empty()
+    for s in found {
+        assert !s.name.is_empty() && s.scale >= 1.0
+        assert s.visible_frame.width > 0.0 && s.visible_frame.width <= s.frame.width
+        assert s.visible_frame.height > 0.0 && s.visible_frame.height <= s.frame.height
+    }
+}
+
+test "the real screens have believable sizes" {
+    provide { foundation.ObjC, foundation.Live, Live } {
+        behaves_like_screens()
+        // Either answer is right; it only has to give one.
+        let _ = Appearance.is_dark()
+    }
+}
+
+test "fixed screens and appearance are what they were told" {
+    let full = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 900.0 }
+    let visible = Rect { x: 0.0, y: 0.0, width: 1440.0, height: 875.0 }
+    let screen = Screen { name: "Test", frame: full, visible_frame: visible, scale: 2.0 }
+    provide { Screens.Fixed([screen]), Appearance.Fixed(true) } {
+        behaves_like_screens()
+        assert Screens.all()[0].visible_frame == visible
+        assert Appearance.is_dark()
+    }
+}
+
+priv fn behaves_like_a_dock() needs { Dock } {
+    Dock.set_badge("7")
+    assert Dock.badge() == "7"
+    Dock.set_badge("")
+    assert Dock.badge() == ""
+}
+
+test "the real Dock badge is kept and cleared" {
+    provide { foundation.ObjC, foundation.Live, Live } { behaves_like_a_dock() }
+}
+
+test "the pretend Dock keeps its badge and counts activations" {
+    provide { Dock.Memory } {
+        behaves_like_a_dock()
+        assert Dock.Memory.activations() == 0
+        Dock.activate()
+        Dock.activate()
+        assert Dock.Memory.activations() == 2
+    }
+}
+
+/// Only what both must refuse: anything that could really open would open on the user's screen.
+priv fn behaves_like_a_workspace() needs { Workspace } {
+    assert !Workspace.open_url("") && !Workspace.open_url("no scheme here")
+    assert !Workspace.open_url("/just/a/path") && !Workspace.open_url("https://a\0b")
+    assert !Workspace.reveal("") && !Workspace.reveal("/tmp\0x")
+    assert Workspace.app_path("invalid.no.such.app") is .None
+}
+
+test "the real workspace knows Finder, and opens nothing that isn't there" {
+    provide { foundation.ObjC, foundation.Live, Live } {
+        behaves_like_a_workspace()
+        assert !Workspace.reveal("/no/such/file")
+        assert (Workspace.app_path("com.apple.finder") ?? "") == "/System/Library/CoreServices/Finder.app"
+        assert Workspace.running_apps().contains("Finder")
+    }
+}
+
+test "the pretend workspace notes what it was asked to open" {
+    provide { Workspace.Memory } {
+        behaves_like_a_workspace()
+        assert Workspace.Memory.opened().is_empty() && Workspace.Memory.revealed().is_empty()
+        assert Workspace.open_url("https://example.com/a") && Workspace.open_url("mailto:a@example.com")
+        assert Workspace.reveal("/tmp/report.txt")
+        assert Workspace.Memory.opened() == ["https://example.com/a", "mailto:a@example.com"]
+        assert Workspace.Memory.revealed() == ["/tmp/report.txt"]
+        assert Workspace.running_apps().is_empty()
+        Workspace.Memory.add_app("dev.bloodswift.tests.editor", "Editor")
+        assert (Workspace.app_path("dev.bloodswift.tests.editor") ?? "") == "/Applications/Editor.app"
+        assert Workspace.running_apps() == ["Editor"]
+    }
+}
+
+priv fn type_count(extensions: Vec<str>) -> u64 needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    objc.with_autorelease_pool() {
+        let types = content_types(extensions)
         defer objc.end_autoreleased(move types)
         Sys.count(types)
     }
 }
 
-test "extensions become content types, and malformed ones are named" {
-    provide { foundation.ObjC, foundation.Live, Live } {
-        assert type_count([])? == 0
-        assert type_count(["png", "txt", "made-up-kind"])? == 3
-        for bad in ["", ".png", "tar.gz", "a/b"] {
-            let named = try { let _ = type_count(["txt", bad.clone()])?; "" } catch { BadExtension { extension } => extension }
-            assert named == bad
-        }
+test "extensions become content types, however they are written" {
+    provide { foundation.ObjC, foundation.Live, Sys } {
+        assert type_count([]) == 0
+        assert type_count(["png", ".txt", "*.jpg", "tar.gz", "made-up-kind"]) == 5
+        assert type_count(["", ".", "*.", "a/b", "x\0y"]) == 0
     }
 }

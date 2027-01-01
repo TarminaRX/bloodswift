@@ -1,0 +1,6 @@
+namespace security
+
+/// This package's services: `provide { swiftui.Live, foundation.Live, security.Live } { .. }`.
+///
+/// For random keys and tokens use `std.sys.Random`, which is as secure as Apple's own.
+pub bundle Live = { Keychain.Live, KeychainSys }

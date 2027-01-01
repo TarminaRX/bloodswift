@@ -48,8 +48,43 @@ struct Subtree<Content: View>: View {
         if let node = store.root.at(path[...]) ?? last {
             content(NodeView(node: node, store: store, path: path))
                 .environment(\.place, .page)
-                .onChange(of: node, initial: true) { last = node }
+                .onChange(of: node.stamp, initial: true) { last = node }
         }
+    }
+}
+
+/// A choice that SwiftUI changes by itself, such as the selected tab. It can do that in the middle of
+/// redrawing, where telling Blood at once crashes, so `chosen` takes it first and Blood hears on the
+/// next turn. If Blood doesn't take it, the choice goes back.
+struct Mirrored<Value: Equatable, Content: View>: View {
+    /// What Blood shows, as drawn here.
+    let wanted: Value
+    /// What Blood shows now, or nil if this is gone.
+    let current: () -> Value?
+    let report: (Value) -> Void
+    @ViewBuilder let content: (Binding<Value>) -> Content
+
+    @State private var chosen: Value
+
+    init(
+        _ wanted: Value, current: @escaping () -> Value?, report: @escaping (Value) -> Void,
+        @ViewBuilder content: @escaping (Binding<Value>) -> Content
+    ) {
+        (self.wanted, self.current, self.report, self.content) = (wanted, current, report, content)
+        _chosen = State(initialValue: wanted)
+    }
+
+    var body: some View {
+        content($chosen)
+            .onChange(of: wanted) { chosen = wanted }
+            .onChange(of: chosen) {
+                guard chosen != wanted else { return }
+                DispatchQueue.main.async {
+                    guard let now = current(), now != chosen else { return }
+                    report(chosen)
+                    if let after = current(), after != chosen { chosen = after }
+                }
+            }
     }
 }
 
@@ -59,27 +94,17 @@ struct Pages: View {
     let store: Store
     let path: [Step]
 
-    /// What SwiftUI has pushed, which the back button and swipe change before Blood knows.
-    @State private var shown: [Int]
-
-    init(node: Node, store: Store, path: [Step]) {
-        (self.node, self.store, self.path) = (node, store, path)
-        _shown = State(initialValue: Self.pushed(node))
-    }
-
     private static func pushed(_ node: Node) -> [Int] { Array(1..<max(node.children.count, 1)) }
 
-    private var wanted: [Int] { Self.pushed(store.latest(path, "stack") ?? node) }
-
     var body: some View {
-        NavigationStack(path: $shown) {
-            page(0).navigationDestination(for: Int.self) { page($0) }
-        }
-        .onChange(of: node.children.count) { if shown != wanted { shown = wanted } }
-        .onChange(of: shown) {
-            guard shown.count < wanted.count else { return }
-            store.fire(path, "stack", value: Double(shown.count))
-            if shown != wanted { DispatchQueue.main.async { shown = wanted } }
+        // The back button and swipe change what is pushed before Blood knows.
+        Mirrored(
+            Self.pushed(node), current: { store.current(path, "stack").map(Self.pushed) },
+            report: { store.fire(path, "stack", value: Double($0.count)) }
+        ) { shown in
+            NavigationStack(path: shown) {
+                page(0).navigationDestination(for: Int.self) { page($0) }
+            }
         }
     }
 
@@ -98,13 +123,11 @@ struct Tabs: View {
     let path: [Step]
 
     var body: some View {
-        TabView(selection: Binding(
-            get: { Int((store.latest(path, "tabs") ?? node).value) },
-            set: {
-                if let now = store.latest(path, "tabs"), $0 != Int(now.value) {
-                    store.fire(path, "tabs", value: Double($0))
-                }
-            })) {
+        Mirrored(
+            Int(node.value), current: { store.current(path, "tabs").map { Int($0.value) } },
+            report: { store.fire(path, "tabs", value: Double($0)) }
+        ) { chosen in
+            TabView(selection: chosen) {
                 ForEach(Array(node.options.enumerated()), id: \.offset) { i, title in
                     page(i)
                         .tabItem {
@@ -113,6 +136,7 @@ struct Tabs: View {
                         .tag(i)
                 }
             }
+        }
     }
 
     @ViewBuilder private func page(_ i: Int) -> some View {
@@ -135,24 +159,21 @@ struct Split: View {
     let path: [Step]
 
     @State private var column: NavigationSplitViewColumn
-    @Environment(\.horizontalSizeClass) private var width
 
     init(node: Node, store: Store, path: [Step]) {
         (self.node, self.store, self.path) = (node, store, path)
         _column = State(initialValue: node.value < 0 ? .sidebar : .detail)
     }
 
-    private func select(_ i: Int) {
-        if let now = store.latest(path, "split"), i != Int(now.value) {
-            store.fire(path, "split", value: Double(i))
-        }
-    }
-
     var body: some View {
-        NavigationSplitView(preferredCompactColumn: $column) {
-            List(selection: Binding<Int?>(
-                get: { node.value < 0 ? nil : Int(node.value) },
-                set: { select($0 ?? -1) })) {
+        // Going back from the detail on a narrow screen clears the selection.
+        Mirrored<Int?, _>(
+            node.value < 0 ? nil : Int(node.value),
+            current: { store.current(path, "split").map { $0.value < 0 ? nil : Int($0.value) } },
+            report: { store.fire(path, "split", value: Double($0 ?? -1)) }
+        ) { chosen in
+            NavigationSplitView(preferredCompactColumn: $column) {
+                List(selection: chosen) {
                     ForEach(Array(node.options.enumerated()), id: \.offset) { i, title in
                         if node.icons[i].isEmpty {
                             Text(title).tag(i)
@@ -161,15 +182,14 @@ struct Split: View {
                         }
                     }
                 }
-        } detail: {
-            // A new page starts afresh: no focus or scroll position carried over from the last one.
-            Children(node: node, store: store, path: path)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .id(node.value)
+            } detail: {
+                // A new page starts afresh: no focus or scroll position carried over from the last one.
+                Children(node: node, store: store, path: path)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .id(node.value)
+            }
         }
         .onChange(of: node.value) { column = node.value < 0 ? .sidebar : .detail }
-        // Going back from the detail on a narrow screen clears the selection.
-        .onChange(of: column) { if width == .compact, column == .sidebar { select(-1) } }
     }
 }
 
@@ -179,10 +199,15 @@ struct Rows: View {
     let store: Store
     let path: [Step]
 
+    /// SwiftUI's own list can be swiped, reordered, selected and pulled down, but on the Mac a change to
+    /// 10,000 rows costs it several times what a lazy stack takes. So only a list that asks gets one.
+    private var native: Bool {
+        node.extras.contains { ["onDelete", "onMove", "selection", "onRefresh"].contains($0.kind) }
+            || node.children.contains { $0.extra("swipe") != nil }
+    }
+
     var body: some View {
-        list
-            .listStyle(.inset)
-            .scrollContentBackground(.hidden)
+        container
             .overlay {
                 if node.children.isEmpty, let (i, empty) = node.extra("whenEmpty") {
                     VStack { Children(node: empty, store: store, path: path + [.extra(i)]) }
@@ -190,23 +215,37 @@ struct Rows: View {
             }
     }
 
-    @ViewBuilder private var list: some View {
-        if let (i, _) = node.extra("selection") {
-            let here = path + [.extra(i)]
-            let selected = Binding<UInt64?>(
-                get: { UInt64((store.latest(here, "selection"))?.text ?? "") },
-                set: {
-                    let key = $0.map(String.init) ?? ""
-                    if let now = store.latest(here, "selection"), now.text != key {
-                        store.fire(here, "selection", text: key)
-                    }
-                })
-            let list = List(selection: selected) { rows }
-            #if os(macOS)
-            list.onDeleteCommand { if let key = selected.wrappedValue { delete([key]) } }
-            #else
+    @ViewBuilder private var container: some View {
+        if native {
             list
-            #endif
+                .listStyle(.inset)
+                .scrollContentBackground(.hidden)
+        } else {
+            ScrollView {
+                // Only the rows in sight are made, however many there are.
+                LazyVStack(alignment: node.stackAlignment, spacing: node.spacing) {
+                    ForEach(node.children, id: \.key) {
+                        NodeView(node: $0, store: store, path: path + [.child($0.key)])
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var list: some View {
+        if let (i, selection) = node.extra("selection") {
+            let here = path + [.extra(i)]
+            Mirrored(
+                UInt64(selection.text), current: { store.current(here, "selection").map { UInt64($0.text) } },
+                report: { store.fire(here, "selection", text: $0.map(String.init) ?? "") }
+            ) { selected in
+                let list = List(selection: selected) { rows }
+                #if os(macOS)
+                list.onDeleteCommand { if let key = selected.wrappedValue { delete([key]) } }
+                #else
+                list
+                #endif
+            }
         } else {
             List { rows }
         }

@@ -1,4 +1,13 @@
-/// The parts of AppKit a SwiftUI app still needs, from Blood. macOS only.
+/// The parts of macOS a SwiftUI app still needs, from Blood. macOS only.
+///
+/// Each thing an app can use is one service: `Dialogs`, `Clipboard`, `Workspace` (URLs, Finder,
+/// other apps), `Screens`, `Appearance` and `Dock`. A function says which it uses, as in
+/// `needs { appkit.Dialogs }`, and `appkit.Live` provides them all. Tests provide a stand-in
+/// instead: `Dialogs.Stub`, `Clipboard.Memory`, `Workspace.Memory`, `Screens.Fixed`,
+/// `Appearance.Fixed` or `Dock.Memory`.
+///
+/// Where SwiftUI has its own view or behaviour for something, such as a confirmation dialog or a
+/// link, prefer it: it works on the iPhone too.
 Package {
     name: "appkit"
     deps: [
@@ -9,6 +18,10 @@ Package {
         symbols: [
             "NSAlert",
             "NSApplication",
+            "NSBitmapImageRep",
+            "NSData",
+            "NSDictionary",
+            "NSTextField",
             "NSDate",
             "NSFileManager",
             "NSMutableArray",
@@ -58,7 +71,6 @@ Package {
             "openURL:",
             "path",
             "pasteboardWithName:",
-            "pasteboardWithUniqueName",
             "releaseGlobally",
             "runModal",
             "runningApplications",
@@ -84,6 +96,26 @@ Package {
             "visibleFrame",
             "waitUntilAllOperationsAreFinished",
             "_Block_copy",
+            "dataForType:",
+            "dataWithBytes:length:",
+            "dictionary",
+            "getBytes:length:",
+            "imageRepWithData:",
+            "layout",
+            "length",
+            "pasteboardItems",
+            "representationUsingType:properties:",
+            "setAccessoryView:",
+            "setData:forType:",
+            "setInitialFirstResponder:",
+            "setStringValue:",
+            "sizeToFit",
+            "stringValue",
+            "textFieldWithString:",
+            "window",
+            "writeObjects:",
+            "pthread_main_np",
+            "write",
         ]
         macos: Link { frameworks: ["AppKit", "UniformTypeIdentifiers"] }
     }

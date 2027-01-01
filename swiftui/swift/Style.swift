@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Mirrors `Mod` in `style.blood`.
-struct Mod: Equatable {
+struct Mod {
     let name: String
     let text: String
     let args: [Double]

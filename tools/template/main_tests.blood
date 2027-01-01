@@ -1,0 +1,9 @@
+namespace {{pkg}}
+
+test "greets by name" {
+    let s = start()
+    let cmds = swiftui.Cmds.new<Msg>()
+    update(mut s, .Name("Ada"), mut cmds)
+    update(mut s, .Greet, mut cmds)
+    assert s.greeting == "Hello, Ada!"
+}

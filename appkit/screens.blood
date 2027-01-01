@@ -1,0 +1,98 @@
+/// Screens, and whether the app is drawn light or dark.
+namespace appkit
+
+/// In points. The origin is the bottom left corner of the primary screen, with y going up.
+@derive(Copy, Eq, Show)
+pub struct Rect { x: f64, y: f64, width: f64, height: f64 }
+
+pub struct Screen {
+    name: str
+    frame: Rect
+    /// `frame` without the menu bar and the Dock.
+    visible_frame: Rect
+    /// Pixels per point.
+    scale: f64
+}
+
+/// `Screens.Live` asks macOS; in tests, [[Screens.Fixed]] has the screens you give it.
+pub service Screens {
+    /// The connected screens, the one with the menu bar first.
+    fn all() -> Vec<Screen>;
+}
+
+/// SwiftUI's colors and materials already follow the appearance. Ask here to choose a picture or a
+/// color of your own.
+pub service Appearance {
+    /// Whether this app is drawn in dark mode right now.
+    fn is_dark() -> bool;
+}
+
+pub layer Screens.Live: Screens needs { Sys, Libc, foundation.StringSys, objc.AutoreleasePool } {
+    fn all() -> Vec<Screen> {
+        if !on_main("Screens.all") { return [] }
+        live_screens()
+    }
+}
+
+pub layer Screens.Fixed(move screens: Vec<Screen>): Screens {
+    fn all() -> Vec<Screen> { copy_screens(screens) }
+}
+
+pub layer Appearance.Live: Appearance needs { Sys, Libc, foundation.StringSys, objc.AutoreleasePool } {
+    fn is_dark() -> bool { on_main("Appearance.is_dark") && live_is_dark() }
+}
+
+pub layer Appearance.Fixed(move dark: bool): Appearance {
+    fn is_dark() -> bool { dark }
+}
+
+priv fn copy_screens(screens: Vec<Screen>) -> Vec<Screen> {
+    let out: Vec<Screen> = []
+    for s in screens { out.push(Screen { name: s.name.clone(), frame: s.frame, visible_frame: s.visible_frame, scale: s.scale }) }
+    out
+}
+
+priv fn rect(r: objc.CgRect) -> Rect {
+    Rect { x: r.origin.x, y: r.origin.y, width: r.size.width, height: r.size.height }
+}
+
+priv fn live_screens() -> Vec<Screen> needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let shared = app()
+        defer objc.end_autoreleased(move shared)
+        let all = Sys.screens(Sys.screen_class())
+        defer objc.end_autoreleased(move all)
+        let found: Vec<Screen> = []
+        for i in 0..Sys.count(all) {
+            let screen = Sys.at(all, i)
+            defer objc.end_autoreleased(move screen)
+            let name = match Sys.localized_name(screen) {
+                .Some(ns) => {
+                    defer objc.end_autoreleased(move ns)
+                    foundation.from_ns(ns)
+                }
+                .None => ""
+            }
+            found.push(Screen {
+                name,
+                frame: rect(Sys.frame(screen)),
+                visible_frame: rect(Sys.visible_frame(screen)),
+                scale: Sys.scale(screen),
+            })
+        }
+        found
+    }
+}
+
+priv fn live_is_dark() -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let shared = app()
+        defer objc.end_autoreleased(move shared)
+        let look = Sys.appearance(shared)
+        defer objc.end_autoreleased(move look)
+        let name = Sys.name(look)
+        defer objc.end_autoreleased(move name)
+        // Every dark variant, high contrast included, has "Dark" in its name.
+        foundation.from_ns(name).contains("Dark")
+    }
+}

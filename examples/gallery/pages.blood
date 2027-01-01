@@ -57,7 +57,7 @@ priv fn swatch(move label: str, colour: swiftui.Color) -> swiftui.View<Msg> {
     ])
 }
 
-fn styles() -> swiftui.View<Msg> {
+fn styles(s: State) -> swiftui.View<Msg> {
     .Scroll(.Styled(.Column([
         .Styled(.Text("Large title"), [.Font(.LargeTitle), .Weight(.Bold)]),
         .Styled(.Text("Title"), [.Font(.Title)]),
@@ -69,6 +69,7 @@ fn styles() -> swiftui.View<Msg> {
         .Styled(.Text("22 points"), [.FontSize(22.0)]),
         .Divider,
         heading("Colours"),
+        note(if s.dark { "Drawn in Dark Mode" } else { "Drawn in Light Mode" }),
         .Row([
             swatch("Primary", .Primary), swatch("Secondary", .Secondary), swatch("Accent", .Accent),
             swatch("Red", .Red), swatch("Orange", .Orange), swatch("Green", .Green),

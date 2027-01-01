@@ -48,6 +48,8 @@ pub enum Extra<M> {
     OnSubmit(M)
     /// Whether this field has the keyboard, and the message for the user moving it.
     Focused(bool, fn(bool) -> M)
+    /// Whether the view is drawn dark: sent when it appears, and whenever the system changes it.
+    OnDarkMode(fn(bool) -> M)
 }
 
 /// An alert or a confirmation. Any button closes it; `closed` is sent if it goes away and the state
@@ -103,6 +105,7 @@ fn extra_find<M: std.Storable + std.Clone>(e: Extra<M>, ev: Event, mut next: u64
         .OnHover(f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
         .OnSubmit(m) => if here { .Some(m.clone()) } else { .None }
         .Focused(_, f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
+        .OnDarkMode(f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
     }
 }
 
@@ -165,6 +168,7 @@ fn extra_node<M>(e: Extra<M>, mut next: u64) -> Node {
         .OnDrag(_) => node(id, move "onDrag")
         .OnHover(_) => node(id, move "onHover")
         .OnSubmit(_) => node(id, move "onSubmit")
+        .OnDarkMode(_) => node(id, move "onDarkMode")
         .Focused(focused, _) => {
             let n = node(id, move "focused")
             n.on = .Some(focused)

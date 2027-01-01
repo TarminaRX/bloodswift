@@ -3,17 +3,33 @@ namespace foundation
 
 /// A plain command-line program has no `Info.plist`, so `identifier` and `version` are `.None`
 /// and `resource_path` is the folder holding the binary.
-pub struct Bundle {
-    pub identifier: Option<str>
+pub struct BundleInfo {
+    pub identifier: Option<str> = .None
     /// `CFBundleShortVersionString`, the version people see.
-    pub version: Option<str>
-    pub resource_path: Option<str>
+    pub version: Option<str> = .None
+    /// On an iPhone this is inside the app itself, which can't be written to.
+    pub resource_path: Option<str> = .None
+}
+
+pub service Bundle {
+    fn info() -> BundleInfo;
+}
+
+pub layer Bundle.Live: Bundle needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    fn info() -> BundleInfo { read_main_bundle() }
+}
+
+/// `provide { foundation.Bundle.Stub(.{ version: .Some("2.0") }) } { .. }`
+pub layer Bundle.Stub(move as_is: BundleInfo): Bundle {
+    fn info() -> BundleInfo {
+        BundleInfo { identifier: as_is.identifier.clone(), version: as_is.version.clone(), resource_path: as_is.resource_path.clone() }
+    }
 }
 
 @derive(Copy)
-pub struct NsBundle {}
+priv struct NsBundle {}
 
-pub extern service BundleSys {
+priv extern service BundleSys {
     @objc_class("NSBundle") priv fn cls() -> objc.ObjcClass
     @objc("mainBundle") priv fn main_of(c: objc.ObjcClass) -> objc.Id<NsBundle>
     @objc("bundleIdentifier") priv fn identifier(b: objc.Id<NsBundle>) -> Option<objc.Id<objc.NsString>>
@@ -23,7 +39,7 @@ pub extern service BundleSys {
     priv fn string_type() -> u64 = "CFStringGetTypeID"
 }
 
-pub fn main_bundle() -> Bundle needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_main_bundle() -> BundleInfo needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     objc.with_autorelease_pool() {
         let b = BundleSys.main_of(BundleSys.cls())
         defer objc.end_autoreleased(move b)
@@ -31,10 +47,10 @@ pub fn main_bundle() -> Bundle needs { BundleSys, StringSys, objc.AutoreleasePoo
     }
 }
 
-priv fn read_bundle(b: objc.Id<NsBundle>) -> Bundle needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+priv fn read_bundle(b: objc.Id<NsBundle>) -> BundleInfo needs { BundleSys, StringSys, objc.AutoreleasePool, objc.ObjcArc } {
     let key = to_ns("CFBundleShortVersionString")
     defer objc.release(move key)
-    Bundle {
+    BundleInfo {
         identifier: owned(BundleSys.identifier(b)),
         version: objc.with_id(key) { k => owned(BundleSys.info(b, k)) },
         resource_path: owned(BundleSys.resource_path(b)),

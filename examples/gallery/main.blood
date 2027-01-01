@@ -45,6 +45,8 @@ pub struct State {
     phone: str
     focus: u64
     sent: str
+    // The system's appearance
+    dark: bool
 }
 
 @derive(swiftui.Message)
@@ -99,6 +101,8 @@ pub enum Msg {
     Focus(u64, bool)
     Next
     Send
+
+    Appearance(bool)
 }
 
 pub fn start() -> State {
@@ -138,6 +142,7 @@ pub fn start() -> State {
         phone: ""
         focus: 0
         sent: ""
+        dark: false
     }
 }
 
@@ -240,6 +245,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Focus(field, on) => {
             if on { s.focus = field } else if s.focus == field { s.focus = 0 }
         }
+        .Appearance(dark) => s.dark = dark
         .Next => s.focus = 2
         .Send => {
             s.sent = "Sent ${s.email} and ${s.phone}"
@@ -250,7 +256,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
 
 pub fn view(s: State) -> swiftui.View<Msg> {
     let page: swiftui.View<Msg> = match s.tab {
-        .Some(1) => styles()
+        .Some(1) => styles(s)
         .Some(2) => layout(s)
         .Some(3) => text_input(s)
         .Some(4) => lists(s)
@@ -279,6 +285,7 @@ pub fn view(s: State) -> swiftui.View<Msg> {
         move page,
     )
     .With(move split, [
+        .OnDarkMode({ dark => .Appearance(dark) }),
         .Commands("Demo", [
             .Styled(.Button("Add Item", .Add), [.Shortcut("cmd+shift+a")]),
             .Toggle("Sound", s.sound, .Sound),

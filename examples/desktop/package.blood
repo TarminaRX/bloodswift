@@ -2,6 +2,6 @@
 Package {
     name: "desktop"
     entry: "desktop.main"
-    deps: [Dep { name: "appkit", allow_ffi: true }, Dep { name: "foundation", allow_ffi: true }, Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    deps: [Dep { name: "appkit", allow_ffi: true }, Dep { name: "foundation", allow_ffi: true }]
     ffi: Ffi {}
 }

@@ -104,7 +104,7 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 
 pub fn main() {
     provide { swiftui.Live, foundation.Live } {
-        let folder = "${foundation.caches_dir()}/dev.bloodswift.web"
+        let folder = "${foundation.Folders.caches()}/dev.bloodswift.web"
         swiftui.run("Web", start(move folder), view, update)
     }
 }

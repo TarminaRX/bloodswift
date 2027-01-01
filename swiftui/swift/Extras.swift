@@ -38,6 +38,7 @@ extension NodeView {
         case "onHover": AnyView(view.onHover { store.fire(here, "onHover", value: $0 ? 1 : 0) })
         case "onSubmit": AnyView(view.onSubmit { store.fire(here, "onSubmit") })
         case "focused": AnyView(view.modifier(Focus(wanted: extra.on, store: store, path: here)))
+        case "onDarkMode": AnyView(view.modifier(Scheme(store: store, path: here)))
         // "commands" is read by the menu bar, and the rest by the list itself.
         default: view
         }
@@ -77,7 +78,7 @@ struct Presented: ViewModifier {
 
     func body(content: Content) -> some View {
         shown(over: content)
-            .onChange(of: node, initial: true) {
+            .onChange(of: node.stamp, initial: true) {
                 if Self.shows(node) { last = node }
                 if open != Self.shows(node) { open = Self.shows(node) }
             }
@@ -87,9 +88,9 @@ struct Presented: ViewModifier {
     private func closed() {
         // A button in a dialog closes it too, and its message has to reach Blood first.
         DispatchQueue.main.async {
-            guard Self.shows(store.latest(path, node.kind)) else { return }
+            guard Self.shows(store.current(path, node.kind)) else { return }
             store.fire(path, node.kind)
-            if Self.shows(store.latest(path, node.kind)) { open = true }
+            if Self.shows(store.current(path, node.kind)) { open = true }
         }
     }
 
@@ -171,10 +172,28 @@ private struct Focus: ViewModifier {
             .task { if wanted { focused = true } }
             .onChange(of: wanted) { focused = wanted }
             .onChange(of: focused) {
-                if let now = store.latest(path, "focused"), now.on != focused {
-                    store.fire(path, "focused", value: focused ? 1 : 0)
+                // SwiftUI can move the focus while it redraws, when Blood must not be asked to redraw.
+                DispatchQueue.main.async {
+                    if let now = store.current(path, "focused"), now.on != focused {
+                        store.fire(path, "focused", value: focused ? 1 : 0)
+                    }
                 }
             }
+    }
+}
+
+/// Tells Blood whether the view is drawn dark, at first and on every change.
+private struct Scheme: ViewModifier {
+    let store: Store
+    let path: [Step]
+
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content.onChange(of: scheme, initial: true) {
+            let dark = scheme == .dark
+            DispatchQueue.main.async { store.fire(path, "onDarkMode", value: dark ? 1 : 0) }
+        }
     }
 }
 

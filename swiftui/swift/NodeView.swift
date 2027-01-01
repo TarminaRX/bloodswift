@@ -1,22 +1,26 @@
 import SwiftUI
 
 /// Mirrors `Node` in `node.blood`.
-struct Node: Equatable {
-    let id: UInt64
-    let key: UInt64
+struct Node {
+    /// Right only for a node that [[Node.at]] returned: patches don't renumber the rest.
+    var id: UInt64
+    var key: UInt64
     let kind: String
     let text: String
     let prompt: String
     let on: Bool
     /// -1 when Blood sent none.
     let value: Double
-    let children: [Node]
+    var children: [Node]
     var icon = ""
     var args: [Double] = []
     var options: [String] = []
     var icons: [String] = []
     var mods: [Mod] = []
     var extras: [Node] = []
+    /// Set by the store: new whenever anything in the subtree is, and its number of nodes.
+    var stamp: UInt64 = 0
+    var size = 1
 }
 
 // In an extension, so the memberwise initializer stays.
@@ -58,16 +62,28 @@ extension Node: Decodable {
 enum Step: Hashable { case child(UInt64), extra(Int) }
 
 extension Node {
-    /// The node reached by `path`: a list's children by key, any other's by position. This is how SwiftUI
-    /// tells views apart, and unlike `id` it holds when something earlier in the tree appears.
+    /// The node reached from the root by `path`: a list's children by key, any other's by position. This
+    /// is how SwiftUI tells views apart, and unlike `id` it holds when something earlier in the tree
+    /// appears. Its `id` is its place in the depth-first walk, where what `.With` added comes after the
+    /// children.
     func at(_ path: ArraySlice<Step>) -> Node? {
-        guard let step = path.first else { return self }
-        let next: Node? = switch step {
-        case .extra(let i): i < extras.count ? extras[i] : nil
-        case .child(let c) where kind == "list": children.first { $0.key == c }
-        case .child(let c): c < children.count ? children[Int(c)] : nil
+        var node = self
+        var id = 0
+        for step in path {
+            switch step {
+            case .child(let c):
+                guard let i = node.kind == "list" ? node.children.firstIndex(where: { $0.key == c })
+                    : c < node.children.count ? Int(c) : nil else { return nil }
+                id += node.children[..<i].reduce(1) { $0 + $1.size }
+                node = node.children[i]
+            case .extra(let i):
+                guard i < node.extras.count else { return nil }
+                id += node.children.reduce(1) { $0 + $1.size } + node.extras[..<i].reduce(0) { $0 + $1.size }
+                node = node.extras[i]
+            }
         }
-        return next?.at(path.dropFirst())
+        node.id = UInt64(id)
+        return node
     }
 
     func extra(_ kind: String) -> (Int, Node)? {
@@ -84,14 +100,20 @@ private struct Touch: Encodable {
 }
 
 extension Store {
-    /// The node at `path` in Blood's latest tree, if it is still the kind of thing that was drawn there.
+    /// The node at `path` in the store's tree, if it is still the kind of thing that was drawn there. For
+    /// drawing: before sending an event, ask [[current]].
     func latest(_ path: [Step], _ kind: String) -> Node? {
         root.at(path[...]).flatMap { $0.kind == kind ? $0 : nil }
     }
 
+    /// The same in Blood's tree as it is now, with the id Blood knows it by.
+    func current(_ path: [Step], _ kind: String) -> Node? {
+        now.at(path[...]).flatMap { $0.kind == kind ? $0 : nil }
+    }
+
     /// Tells Blood about the node at `path`, if it is still there.
     func fire(_ path: [Step], _ kind: String, text: String = "", value: Double = 0, args: [Double] = []) {
-        guard let node = latest(path, kind) else { return }
+        guard let node = current(path, kind) else { return }
         post(.event, Touch(id: node.id, text: text, value: value, args: args))
     }
 }
@@ -103,13 +125,17 @@ extension EnvironmentValues {
     @Entry var place = Place.page
 }
 
-struct NodeView: View {
+/// SwiftUI doesn't draw a view again if it is equal, so a change costs what it touches. Don't wrap it in
+/// `.equatable()`: a `Spacer` inside that forgets which way its stack runs.
+struct NodeView: View, Equatable {
     let node: Node
     let store: Store
     /// The way here from the root, for [[Node.at]].
     var path: [Step] = []
 
     @Environment(\.place) private var place
+
+    nonisolated static func == (a: Self, b: Self) -> Bool { a.node.stamp == b.node.stamp && a.path == b.path }
 
     var body: some View {
         var view = AnyView(content)
@@ -126,7 +152,7 @@ struct NodeView: View {
         }
         view = attach(to: view)
         if node.mod("animated") != nil {
-            view = AnyView(view.animation(.default, value: node))
+            view = AnyView(view.animation(.default, value: node.stamp))
         }
         return view
     }
@@ -187,17 +213,17 @@ struct NodeView: View {
     /// A press of this button or switch. Blood can change the screen by itself, so the control may have
     /// moved, gone, or become another since it was drawn. Only the one the user saw is pressed.
     private func press() {
-        guard let now = store.latest(path, node.kind), now.text == node.text else { return }
+        guard let now = store.current(path, node.kind), now.text == node.text else { return }
         store.send(Event(id: now.id))
     }
 
     /// A new value for this control. Its label may have changed meanwhile, as a stepper's often does.
     private func send(value: Double) {
-        guard let now = store.latest(path, node.kind) else { return }
+        guard let now = store.current(path, node.kind) else { return }
         store.send(Event(id: now.id, value: value))
     }
 
-    /// This view's node in Blood's latest tree, which is newer than `node` until SwiftUI rebuilds the view.
+    /// This view's node in the store's tree, which is newer than `node` until SwiftUI rebuilds the view.
     private var latest: Node { store.latest(path, node.kind) ?? node }
 
     /// Reads `latest`: a text editor reads its text back before this view is rebuilt, and the old value
@@ -205,7 +231,11 @@ struct NodeView: View {
     private var text: Binding<String> {
         Binding(
             get: { latest.text },
-            set: { if $0 != latest.text { store.send(Event(id: latest.id, text: $0)) } })
+            set: {
+                if $0 != latest.text, let now = store.current(path, node.kind) {
+                    store.send(Event(id: now.id, text: $0))
+                }
+            })
     }
 
     private var number: Binding<Double> {
