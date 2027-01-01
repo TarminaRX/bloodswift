@@ -1,21 +1,13 @@
-import AppKit
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 // Blood passes these two functions in. Both run on the main thread.
 typealias EventFn = @Sendable @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> UInt64
 typealias ViewFn = @Sendable @convention(c) (UInt64, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
 
-struct Node: Decodable {
-    let id: UInt64
-    let key: UInt64
-    let kind: String
-    let text: String
-    let prompt: String
-    let on: Bool
-    let value: Double
-    let children: [Node]
-}
-
+/// Mirrors `Event` in `view.blood`.
 struct Event: Encodable {
     let id: UInt64
     var text = ""
@@ -59,48 +51,19 @@ final class Store {
     }
 }
 
-struct NodeView: View {
-    let node: Node
-    let store: Store
-
-    var body: some View {
-        switch node.kind {
-        case "text": Text(node.text)
-        case "button": Button(node.text) { store.send(Event(id: node.id)) }
-        case "toggle":
-            Toggle(node.text, isOn: Binding(get: { node.on }, set: { _ in store.send(Event(id: node.id)) }))
-        case "field":
-            TextField(node.prompt, text: Binding(
-                get: { node.text },
-                set: { if $0 != node.text { store.send(Event(id: node.id, text: $0)) } }))
-        case "slider":
-            Slider(value: Binding(get: { node.value }, set: { store.send(Event(id: node.id, value: $0)) }), in: 10...30)
-        case "row": HStack { positional }
-        case "column": VStack(alignment: .leading, spacing: 12) { positional }
-        case "list":
-            ScrollView {
-                VStack(alignment: .leading) {
-                    ForEach(node.children, id: \.key) { NodeView(node: $0, store: store) }
-                }
-            }
-        default: Text("unknown view: \(node.kind)")
-        }
-    }
-
-    private var positional: some View {
-        ForEach(Array(node.children.enumerated()), id: \.offset) { NodeView(node: $1, store: store) }
-    }
-}
-
 @MainActor private var title = ""
 @MainActor private var store: Store!
 
 struct BloodApp: App {
     var body: some Scene {
-        Window(title, id: "main") {
-            NodeView(node: store.root, store: store).padding().frame(minWidth: 420, minHeight: 320)
-        }
+        #if os(macOS)
+        Window(title, id: "main") { root.frame(minWidth: 420, minHeight: 320) }
+        #else
+        WindowGroup { root }
+        #endif
     }
+
+    private var root: some View { NodeView(node: store.root, store: store).padding() }
 }
 
 @_cdecl("bloodswift_ui_run")
@@ -109,7 +72,9 @@ func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ even
     MainActor.assumeIsolated {
         title = name
         store = Store(app: app, event: event, view: view)
+        #if os(macOS)
         NSApplication.shared.setActivationPolicy(.regular)
+        #endif
         BloodApp.main()
     }
 }

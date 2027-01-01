@@ -1,5 +1,5 @@
 /// A small view tree, the JSON Swift draws it from, and the way back from a UI event to a message.
-namespace todo
+namespace swiftui
 
 /// What the app wants on screen. `M` is the app's own message type.
 pub enum View<M> {

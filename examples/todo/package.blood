@@ -1,0 +1,7 @@
+/// A to-do app in SwiftUI, written in Blood.
+Package {
+    name: "todo"
+    entry: "todo.main"
+    deps: [Dep { name: "swiftui", allow_ffi: true }]
+    ffi: Ffi { symbols: ["todo_*"] }
+}

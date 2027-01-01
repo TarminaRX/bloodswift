@@ -1,0 +1,44 @@
+/// Running an app: what Swift calls, and the window that calls it.
+namespace swiftui
+
+pub extern service Sys {
+    priv fn run_raw(title: [u8], app: u64, event: std.ffi.CFn<fn(u64, [u8]) -> u64>, view: std.ffi.CFn<fn(u64, mut [u8]) -> u64>) = "bloodswift_ui_run"
+    priv fn bench_raw(app: u64, event: std.ffi.CFn<fn(u64, [u8]) -> u64>, view: std.ffi.CFn<fn(u64, mut [u8]) -> u64>, node: u64, count: u64) -> u64 = "bloodswift_ui_bench"
+}
+
+/// Applies one event to the state; false if it names nothing that sends a message.
+pub fn dispatch<S, M>(mut s: S, ev: Event, view: fn(S) -> View<M>, update: fn(mut S, move M) -> ()) -> bool {
+    let at: u64 = 0
+    let .Some(m) = message<M>(move view(s), ev, mut at) else { return false }
+    update(mut s, move m)
+    true
+}
+
+/// The body of an app's event callback. `app` is the handle given to [[run]].
+pub fn handle_event<S: std.Storable, M>(app: u64, json: [u8], view: fn(S) -> View<M>, update: fn(mut S, move M) -> ()) -> u64 {
+    let ev: Event = std.json.decode_bytes<Event>(json) catch { std.json.Bad { .. } => return 0 }
+    std.hot.with_box_mut<S, u64>(app, |mut s: S| -> u64 { if dispatch<S, M>(mut s, ev, view, update) { 1 } else { 0 } })
+}
+
+/// The body of an app's view callback: writes the view as JSON if it fits, returns its length.
+pub fn handle_view<S: std.Storable, M>(app: u64, mut out: [u8], view: fn(S) -> View<M>) -> u64 {
+    std.hot.with_box<S, u64>(app, |s: S| -> u64 {
+        let at: u64 = 0
+        let json = std.json.encode<Node>(to_node<M>(view(s), mut at))
+        let bytes = std.bytes.of_str(json)
+        if bytes.len() <= out.len() {
+            for i in 0..bytes.len() { out[i] = bytes[i] }
+        }
+        bytes.len()
+    })
+}
+
+/// Opens a window on `state` and runs until the app quits.
+pub fn run<S: std.Storable>(title: str, move state: S, event: std.ffi.CFn<fn(u64, [u8]) -> u64>, view: std.ffi.CFn<fn(u64, mut [u8]) -> u64>) needs { Sys } {
+    Sys.run_raw(std.bytes.of_str(title), std.hot.box_new<S>(move state), event, view)
+}
+
+/// Average nanoseconds per Swift to Blood round trip, for tests.
+pub fn bench(app: u64, event: std.ffi.CFn<fn(u64, [u8]) -> u64>, view: std.ffi.CFn<fn(u64, mut [u8]) -> u64>, node: u64, count: u64) -> u64 needs { Sys } {
+    Sys.bench_raw(app, event, view, node, count)
+}

@@ -1,0 +1,9 @@
+/// Apple's Foundation framework from Blood.
+Package {
+    name: "foundation"
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: ["NSString", "alloc", "initWithBytes:length:encoding:", "UTF8String"]
+        macos: Link { frameworks: ["Foundation"] }
+    }
+}

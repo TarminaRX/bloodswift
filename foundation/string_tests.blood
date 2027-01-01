@@ -1,0 +1,12 @@
+namespace foundation
+
+test "text survives the trip through NSString" {
+    provide { StringSys, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+        for text in ["", "plain", "héllo 👋 日本"] {
+            let ns = to_ns(text)
+            defer objc.release(move ns)
+            let back = objc.with_id(ns) { id => from_ns(id) }
+            assert back == text
+        }
+    }
+}

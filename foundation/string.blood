@@ -1,0 +1,23 @@
+/// `str` to `NSString` and back, shared by every Objective-C binding in this workspace.
+namespace foundation
+
+pub extern service StringSys {
+    @objc_class("NSString") priv fn cls() -> objc.ObjcClass
+    @objc("alloc") priv fn alloc(c: objc.ObjcClass) -> objc.Id<objc.NsString>
+    @objc("initWithBytes:length:encoding:") priv fn init(s: objc.Id<objc.NsString>, @ptr bytes: [u8], len: u64, encoding: u64) -> objc.Retained<objc.NsString>
+    @objc("UTF8String") priv fn utf8(s: objc.Id<objc.NsString>) -> Option<str>
+}
+
+priv const UTF8: u64 = 4
+
+/// An owned `NSString` with the text of `s`. Release it with `objc.release`.
+pub fn to_ns(s: str) -> objc.Retained<objc.NsString> needs { StringSys, objc.AutoreleasePool } {
+    let raw = StringSys.alloc(StringSys.cls())
+    defer objc.end_autoreleased(move raw)
+    StringSys.init(raw, std.bytes.of_str(s), s.len(), UTF8)
+}
+
+/// A copy of `s` as `str`, up to its first NUL.
+pub fn from_ns(s: objc.Id<objc.NsString>) -> str needs { StringSys } {
+    StringSys.utf8(s) ?? ""
+}

@@ -1,7 +1,6 @@
 .DS_Store
 .blood/
 # Build output
-/frameworks/lib/
-/frameworks/demo
-/swiftui/lib/
-/swiftui/todo
+lib/
+/examples/*/demo
+/examples/todo/todo

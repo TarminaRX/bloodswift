@@ -1,0 +1,75 @@
+/// A to-do app: state, messages, update and view are all Blood.
+namespace todo
+
+pub struct Task { key: u64, title: str, done: bool }
+
+pub struct State { draft: str, tasks: Vec<Task>, next_key: u64, size: f64 }
+
+pub enum Msg {
+    Draft(str)
+    Add
+    Flip(u64)
+    Remove(u64)
+    Size(f64)
+}
+
+pub fn start() -> State {
+    State { draft: "", tasks: [], next_key: 1, size: 14.0 }
+}
+
+pub fn update(mut s: State, move msg: Msg) {
+    match move msg {
+        .Draft(text) => s.draft = text
+        .Add => {
+            if s.draft.trim().is_empty() { return }
+            s.tasks.push(Task { key: s.next_key, title: s.draft.trim().clone(), done: false })
+            s.next_key += 1
+            s.draft = ""
+        }
+        .Flip(key) => {
+            for i in 0..s.tasks.len() {
+                if s.tasks[i].key == key { s.tasks[i].done = !s.tasks[i].done }
+            }
+        }
+        .Remove(key) => s.tasks = s.tasks.filter { t => t.key != key }
+        .Size(v) => s.size = v
+    }
+}
+
+priv fn draft(move text: str) -> Msg { .Draft(text) }
+priv fn size(v: f64) -> Msg { .Size(v) }
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    let left: u64 = 0
+    let rows: Vec<swiftui.Item<Msg>> = []
+    for t in s.tasks {
+        if !t.done { left += 1 }
+        rows.push(swiftui.Item {
+            key: t.key,
+            view: .Row([.Toggle(t.title.clone(), t.done, .Flip(t.key)), .Button("Delete ${t.title}", .Remove(t.key))]),
+        })
+    }
+    .Column([
+        .Text("$left left of ${s.tasks.len()}"),
+        .Row([.Field("New task", s.draft.clone(), draft), .Button("Add", .Add)]),
+        .List(move rows),
+        .Row([.Text("Size ${s.size.to_u64()}"), .Slider(s.size, size)]),
+    ])
+}
+
+@c_fn("todo_event")
+pub fn on_event(app: u64, json: [u8]) -> u64 { swiftui.handle_event<State, Msg>(app, json, view, update) }
+
+@c_fn("todo_view")
+pub fn on_view(app: u64, mut out: [u8]) -> u64 { swiftui.handle_view<State, Msg>(app, mut out, view) }
+
+priv extern service Callbacks {
+    @c_symbol("todo_event") fn event() -> std.ffi.CFn<fn(u64, [u8]) -> u64>
+    @c_symbol("todo_view") fn view() -> std.ffi.CFn<fn(u64, mut [u8]) -> u64>
+}
+
+pub fn main() {
+    provide { swiftui.Sys, Callbacks } {
+        swiftui.run<State>("Blood + SwiftUI", move start(), Callbacks.event(), Callbacks.view())
+    }
+}

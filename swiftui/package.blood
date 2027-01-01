@@ -1,7 +1,7 @@
-/// SwiftUI from Blood: Blood owns the state and describes the view, Swift renders it.
+/// SwiftUI from Blood: an app owns its state and describes its view, Swift renders it.
+/// Run `swiftui/build.sh` once before building anything that depends on this.
 Package {
-    name: "todo"
-    entry: "todo.main"
+    name: "swiftui"
     ffi: Ffi {
         symbols: ["bloodswift_ui_*"]
         macos: Link {
