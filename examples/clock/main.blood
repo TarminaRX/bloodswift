@@ -1,0 +1,145 @@
+/// A clock, a slow count and a fetch: the three commands, started by Blood.
+namespace clock
+
+pub struct State {
+    ticks: u64
+    /// The pending tick, or 0 while stopped.
+    timer: u64
+    counting: bool
+    primes: str
+    address: str
+    /// The pending fetch, or 0.
+    fetch: u64
+    page: str
+}
+
+pub enum Msg {
+    Start
+    Stop
+    Tick
+    Count
+    CountUpTo(u64)
+    Counted(u64)
+    Address(str)
+    Fetch
+    Fetched(swiftui.Response)
+    /// The tag of a GET: [[swiftui.Effects.receive]] turns it into `Fetched`.
+    Page
+}
+
+impl swiftui.Effects for Msg {
+    fn perform(move msg: Msg) -> Msg {
+        match move msg {
+            .CountUpTo(limit) => .Counted(count_primes(limit))
+            other => other
+        }
+    }
+
+    fn receive(move tag: Msg, move response: swiftui.Response) -> Msg {
+        match move tag {
+            .Page => .Fetched(response)
+            other => other
+        }
+    }
+}
+
+/// Deliberately naive, so that it takes a few seconds.
+pub fn count_primes(limit: u64) -> u64 {
+    let found: u64 = 0
+    for n in 2..limit {
+        let prime = true
+        let d: u64 = 2
+        while prime && d * d <= n {
+            if n % d == 0 { prime = false }
+            d += 1
+        }
+        if prime { found += 1 }
+    }
+    found
+}
+
+pub fn start() -> State {
+    State { ticks: 0, timer: 0, counting: false, primes: "", address: "https://example.com", fetch: 0, page: "" }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Start => {
+            cmds.cancel(s.timer)
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Stop => {
+            cmds.cancel(s.timer)
+            s.timer = 0
+        }
+        .Tick => {
+            s.ticks += 1
+            s.timer = cmds.after(1000, .Tick)
+        }
+        .Count => {
+            s.counting = true
+            let _ = cmds.run(.CountUpTo(60_000_000))
+        }
+        .Counted(n) => {
+            s.counting = false
+            s.primes = "$n primes below 60 million"
+        }
+        .Address(text) => s.address = text
+        .Fetch => {
+            // Only the latest fetch counts.
+            cmds.cancel(s.fetch)
+            s.page = "Fetching..."
+            s.fetch = cmds.get(s.address, .Page)
+        }
+        .Fetched(response) => {
+            s.fetch = 0
+            s.page = match response {
+                .Reply { status, body } => "HTTP $status, ${body.len()} bytes"
+                .Failed(why) => "Failed: $why"
+            }
+        }
+        // Requests for `perform` and `receive`; `update` never gets one.
+        .CountUpTo(_) | .Page => {}
+    }
+}
+
+priv fn address(move text: str) -> Msg { .Address(text) }
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    let running = s.timer != 0
+    .Column([
+        .Row([
+            .Text("${s.ticks} seconds"),
+            .Button(if running { "Stop" } else { "Start" }, if running { .Stop } else { .Start }),
+        ]),
+        .Row([
+            // While counting, the button says so and does nothing.
+            if s.counting { .Text("Counting...") } else { .Button("Count primes", .Count) },
+            .Text(s.primes.clone()),
+        ]),
+        .Row([.Field("Address", s.address.clone(), address), .Button("Fetch", .Fetch)]),
+        .Text(s.page.clone()),
+    ])
+}
+
+/// What to do as the window opens: start ticking and fetch the page.
+pub fn launch(mut s: State, mut cmds: swiftui.Cmds<Msg>) {
+    update(mut s, .Start, mut cmds)
+    update(mut s, .Fetch, mut cmds)
+}
+
+@c_fn("clock_call")
+pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 { swiftui.handle<State, Msg>(app, op, mut buf, view, update) }
+
+priv extern service Callbacks {
+    @c_symbol("clock_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
+pub fn main() {
+    let state = start()
+    let cmds = swiftui.Cmds.new<Msg>()
+    launch(mut state, mut cmds)
+    provide { swiftui.Sys, Callbacks } {
+        swiftui.run<State, Msg>("Blood clock", move state, move cmds, Callbacks.call())
+    }
+}

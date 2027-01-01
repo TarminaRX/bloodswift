@@ -1,0 +1,7 @@
+/// Commands in SwiftUI: a timer, slow work off the main thread, and an HTTP GET.
+Package {
+    name: "clock"
+    entry: "clock.main"
+    deps: [Dep { name: "swiftui", allow_ffi: true }]
+    ffi: Ffi { symbols: ["clock_*"] }
+}
