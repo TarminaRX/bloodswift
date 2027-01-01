@@ -1,0 +1,82 @@
+# Working on bloodswift
+
+Mac and iPhone apps in Blood 0.0.25, drawn by SwiftUI. Read `README.md` first, then this.
+
+## What the library is for
+
+An app is four things its author writes, and nothing else: a state, a message type, `view` and `update`.
+
+```blood
+pub fn main() {
+    provide { swiftui.Live } { swiftui.run("Clock", start(), view, update) }
+}
+```
+
+Hold every change to these:
+
+- **No plumbing in apps.** No C types, exports, callbacks, handles, selectors or `objc.*` names.
+- **Effects are how an app reaches the outside.** Each thing it can use is one Blood `service` with a plain
+  name, such as `foundation.Defaults`. A function that uses it says `needs { foundation.Defaults }` and
+  names nothing else. A `Live` layer does the real work, and a `Memory` or `Stub` layer stands in for it in
+  tests. The Objective-C calls behind it are private to the layer.
+- **`Live` bundles combine.** `provide { swiftui.Live, foundation.Live, appkit.Live }` must work, so a
+  bundle holds only its own package's services. Blood refuses a service provided twice.
+- **Derives write what would repeat.** `@derive(swiftui.Message)` puts a reply into the message that asked.
+- **Errors are typed** (`fails`), and absence is `Option`. Nothing traps on bad input from outside.
+- **Testable without a window.** Anything an app does can be tested in plain Blood, fast and repeatably.
+- **Swift holds no app state.** It draws what Blood describes and reports what the user does.
+- The same app source runs on the Mac and the iPhone.
+
+Small and plain beats complete. No option without a use, no speculative layer, no comment that repeats
+the code. Doc comments say what a caller can't guess.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `swiftui/app.blood` | `run`, `App`, and the turns Swift asks for |
+| `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
+| `swiftui/view.blood`, `node.blood`, `style.blood` | The view tree, its JSON, styles |
+| `swiftui/swift/` | The renderer: `App` (turns, store), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
+| `foundation/`, `security/`, `appkit/` | Apple's frameworks |
+| `examples/` | One app per subject. Each is also a test of how easy the library is |
+| `ios/` | The iPhone build |
+
+`to_node` and `message` must walk the tree in the same order; a property test checks it. Swift finds a
+control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws.
+
+## Commands
+
+```sh
+./build.sh                                  # Swift libraries and examples; before any `blood test`
+blood test [FOLDER]                         # from the root
+blood check swiftui examples/todo           # name folders: bare `check` fails on Blood's own `objc`
+ios/build.sh --unsigned todo                # the iPhone build, without a phone
+```
+
+## Blood, learned the hard way
+
+- The installed version is 0.0.25. Online docs describe newer ones. Trust `blood guide TOPIC`,
+  `blood show --docs NAME`, `blood map --sig 'std.x*'`, and grep
+  `~/.blood/toolchains/v0.0.25/share/skill/references/`. Don't upgrade or change the toolchain.
+- Only `main`, tests and exports can `provide` a layer. Anything else says `needs`.
+- A closure that captures can't be stored. `fn(T) -> R` values can, and `{ move t => .Draft(t) }` is one.
+  `std.hot` boxes refuse even those.
+- Services reach a closure from where it is written, so an `update` with services is passed as a closure.
+- A generic value returned from a borrow counts as borrowing it. Consume with `move`, or say `from {}`.
+- Two test files in one package share a namespace: helper names must differ.
+- Nothing fallible (`?`) may run while a forked task is open.
+- zsh doesn't split `$list`; pass folders as an array.
+
+## Testing
+
+- Test what a user would notice. A bug found by hand gets a test that fails without the fix.
+- Run anything about timing many times. An early success proves little.
+- Never touch the user's own data: no general pasteboard, no real app settings, no other keychain items.
+  Test names start with `dev.bloodswift.tests.`. Nothing may open windows or take focus during `blood test`.
+- When you drive an app's window, drive only your own, by pid, and quit it afterwards.
+- `leaks` reports a few constant blocks: Blood's buffer reuse. Compare 200 and 20,000 rounds.
+- iOS has no Blood `main`; `ios/build.sh` generates the entry point. `ios/app/Wait.c` supplies what iOS
+  before 17.4 lacks. After changes, `nm -u ios/build/libapp.a | grep os_sync` should list only those two.
+
+Don't copy from rswift, which is GPL. Work from Apple's documentation and headers.
