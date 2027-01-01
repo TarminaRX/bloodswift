@@ -14,8 +14,8 @@ Blood is pre-alpha, and so is this.
 | Package | What it does | iPhone |
 |---|---|---|
 | [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
-| [`foundation/`](foundation) | Saved settings, system info, locale, dates, standard folders | builds; the to-do app saves with it |
-| [`security/`](security) | Keychain passwords, secure random bytes | not yet |
+| [`foundation/`](foundation) | Saved settings, system info, bundle, locale, dates, standard folders | yes |
+| [`security/`](security) | Keychain passwords and tokens | yes |
 | [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
 
 ## Try it
@@ -88,12 +88,45 @@ let _ = cmds.send(s.socket, "hello")
 
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
+## Reaching the outside
+
+Each thing an app can use is one service. A function names what it uses, and `provide` chooses the real
+thing or a stand-in:
+
+```blood
+fn remember(s: State) needs { foundation.Defaults } {
+    foundation.Defaults.save<State>("state", s)
+}
+
+test "the list survives a restart" {
+    provide { foundation.Defaults.Memory } { .. } // no settings are touched
+}
+```
+
+| Service | Stand-in for tests |
+|---|---|
+| `foundation.Defaults`: saved settings, with `save` and `load` for whole values | `.Memory` |
+| `foundation.System`, `.Bundle`, `.Locale`, `.Dates`, `.Folders` | `.Stub` |
+| `security.Keychain`: passwords and tokens | `.Memory` |
+
+`provide { swiftui.Live, foundation.Live, security.Live }` gives the real ones. Random bytes and the host
+name come from Blood's own `std.sys.Random` and `std.sys.Env`.
+
 ## On an iPhone
 
 `ios/build.sh` builds the to-do app, then signs, installs and opens it; `ios/build.sh live` does the same
 for the live example. It needs iOS 17 or later, and an
 Apple ID with an "Apple Development" certificate in Xcode > Settings > Accounts. With a free account the
 app stops opening after 7 days; run the script again to renew it.
+
+Some things differ there:
+
+- `std.sys.Env.hostname` says `localhost`.
+- `foundation.Folders` are the app's own, and their paths change with each install.
+- A keychain item belongs to the app alone, can't be read while the phone is locked, and stays when the
+  app is deleted.
+- `foundation.Defaults.Suite` with the app's own bundle id means the app's own settings, and sharing a
+  suite between apps needs an app group.
 
 Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
 phones. If a new Blood version needs more, the app will link and then fail to open.

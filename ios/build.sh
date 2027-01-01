@@ -37,6 +37,10 @@ printf 'namespace %s\n\n@export("app_start")\npub fn app_start() { main() }\n' "
 sed -i '' 's/ffi: Ffi {}/ffi: Ffi { symbols: ["app_start"] }/' build/src/examples/app/package.blood
 (cd build/src/examples/app &&
   blood build "$name" --emit staticlib --target ios-arm64 --emit-header ../../../app.h -o ../../../libapp.a)
+# `package.blood`'s link settings don't reach an iPhone, so its C joins the library here. -fmodules makes
+# the object name its own frameworks, and the linker only takes it if the app uses the keychain.
+xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -fmodules -O2 -c ../security/c/keychain.c -o build/keychain.o
+xcrun ar rs build/libapp.a build/keychain.o
 
 # The linker warns that Blood's objects are for iOS 17.4; app/Wait.c covers what that needs.
 product=$(printf %s "$name" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf %s "$name" | cut -c2-)
