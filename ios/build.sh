@@ -1,41 +1,51 @@
 #!/bin/sh
-# Builds examples/todo for an iPhone, then signs, installs and launches it.
-#   ios/build.sh [TEAM_ID]    or TEAM_ID=...; default: the team on your signing certificate
-#   ios/build.sh --unsigned   build only, no account or phone needed
-# Optional: DEVICE=<udid> (default: the first iPhone), BUNDLE_ID=<id>.
+# Builds an example for an iPhone, then signs, installs and launches it.
+#   ios/build.sh [APP]              APP is a folder in examples/ that exports APP_start; default: todo
+#   ios/build.sh --unsigned [APP]   build only, no account or phone needed
+# Optional: DEVICE=<udid> (default: the first iPhone), BUNDLE_ID=<id>,
+# TEAM_ID=<id> (default: the team on your signing certificate).
 set -eu
 cd "$(dirname "$0")"
 
 die() { printf '%s\n' "$@" >&2; exit 1; }
 
-team=${1:-${TEAM_ID:-}}
-if [ "$team" != --unsigned ]; then
+unsigned=
+if [ "${1:-}" = --unsigned ]; then unsigned=1; shift; fi
+name=${1:-todo}
+grep -qs "@export(\"${name}_start\")" "../examples/$name/main.blood" ||
+  die "examples/$name/main.blood doesn't export ${name}_start. See examples/todo."
+
+if [ -z "$unsigned" ]; then
   security find-identity -v -p codesigning | grep -q 'Apple Development' ||
     die 'No Apple Development signing identity.' \
       'In Xcode > Settings > Accounts: add your Apple ID, then Manage Certificates > + > Apple Development.'
-  [ -n "$team" ] || team=$(security find-certificate -c 'Apple Development' -p |
-    openssl x509 -noout -subject -nameopt multiline | awk '/organizationalUnitName/ { print $3 }')
-  [ -n "$team" ] || die 'No team id on your certificate. Run: ios/build.sh TEAM_ID'
+  team=${TEAM_ID:-$(security find-certificate -c 'Apple Development' -p |
+    openssl x509 -noout -subject -nameopt multiline | awk '/organizationalUnitName/ { print $3 }')}
+  [ -n "$team" ] || die 'No team id on your certificate. Run: TEAM_ID=... ios/build.sh'
   device=${DEVICE:-$(xcrun devicectl list devices --filter "Model CONTAINS 'iPhone' AND State != 'unavailable'" \
     --hide-default-columns --columns udid --hide-headers | awk 'NR == 1 && /^[0-9A-F-]+ *$/ { print $1 }')}
   [ -n "$device" ] || die 'No iPhone found. Plug it in, unlock it and trust this Mac.'
-  # Free accounts allow few new app ids a week, so this one stays fixed.
-  bundle=${BUNDLE_ID:-dev.bloodswift.todo}
+  # Free accounts allow few new app ids a week, so each app keeps its own.
+  bundle=${BUNDLE_ID:-dev.bloodswift.$name}
 fi
 
 mkdir -p build
-(cd ../examples/todo &&
-  blood build todo --emit staticlib --target ios-arm64 --emit-header ../../ios/build/todo.h -o ../../ios/build/libtodo.a)
+(cd "../examples/$name" &&
+  blood build "$name" --emit staticlib --target ios-arm64 --emit-header ../../ios/build/blood.h -o ../../ios/build/libapp.a)
+printf '#include "blood.h"\nstatic inline void app_start(void) { %s_start(); }\n' "$name" >build/app.h
 
 # The linker warns that Blood's objects are for iOS 17.4; app/Wait.c covers what that needs.
+product=$(printf %s "$name" | cut -c1 | tr '[:lower:]' '[:upper:]')$(printf %s "$name" | cut -c2-)
+app=build/xcode/Build/Products/Release-iphoneos/$product.app
+# Xcode doesn't notice a new libapp.a by itself.
+rm -rf "$app"
 build() {
-  xcodebuild -project Todo.xcodeproj -scheme Todo -derivedDataPath build/xcode "$@" build >build/xcodebuild.log 2>&1 ||
+  xcodebuild -project App.xcodeproj -scheme App PRODUCT_NAME="$product" -derivedDataPath build/xcode "$@" build >build/xcodebuild.log 2>&1 ||
     { grep 'error:' build/xcodebuild.log >&2 || tail -20 build/xcodebuild.log >&2
       die "xcodebuild failed. Full log: $PWD/build/xcodebuild.log"; }
 }
-app=build/xcode/Build/Products/Release-iphoneos/Todo.app
 
-if [ "$team" = --unsigned ]; then
+if [ -n "$unsigned" ]; then
   build -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
   echo "built (unsigned): $PWD/$app"
   exit

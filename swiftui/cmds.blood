@@ -55,14 +55,28 @@ pub enum Response {
     Failed(str)
 }
 
+/// A WebSocket to open, at a ws or wss `url`.
+pub struct SocketRequest {
+    url: str
+    headers: Vec<Header> = []
+    /// Opens it again whenever the connection is lost: after about a second, then less and less
+    /// often, and at once when the network comes back or the device wakes up.
+    reconnect: bool = false
+}
+
 /// What comes of a [[Cmds.connect]]. Nothing follows `Closed` or `Failed`.
 pub enum SocketEvent {
+    /// Also sent each time it reconnects. The server starts afresh then, so sign in again here, and
+    /// ask for what was missed.
     Opened
+    /// The connection was lost, or couldn't be made, and will be tried again in `retry_ms` at most.
+    /// Only with `reconnect`. What was on its way may not have arrived.
+    Lost { why: str, retry_ms: u64 }
     Text(str)
     Bytes(Vec<u8>)
     /// The server ended it. A `code` of 1000 is a normal end.
     Closed { code: u64, reason: str }
-    /// It never opened, or the connection was lost.
+    /// It never opened, or the connection was lost. With `reconnect`, only if trying again is no use.
     Failed(str)
 }
 
@@ -106,6 +120,8 @@ pub struct Request {
     progress: Option<bool> = .None
     @std.Json(omit_empty)
     stream: Option<bool> = .None
+    @std.Json(omit_empty)
+    reconnect: Option<bool> = .None
 }
 
 /// What Swift sends when command `id` has news. An empty `kind` is the end of it. Bytes, such as a
@@ -123,6 +139,7 @@ pub struct Delivery {
     received: u64 = 0
     @std.Json(omit_empty)
     total: Option<u64> = .None
+    retry_ms: u64 = 0
 }
 
 enum Waiting<M> {
@@ -134,10 +151,10 @@ enum Waiting<M> {
 
 /// An app's commands: those not yet given to Swift, and those still to finish. Ids start at 1 and
 /// are never reused, so 0 can stand for "none".
-pub struct Cmds<M> { priv last: u64, priv requests: Vec<Request>, priv waiting: Map<u64, Waiting<M>> }
+pub struct Cmds<M> { priv last: u64, priv requests: Vec<Request>, priv waiting: Map<u64, Waiting<M>>, priv lost: Set<u64> }
 
 pub fn Cmds.new<M>() -> Cmds<M> {
-    Cmds { last: 0, requests: [], waiting: Map.new<u64, Waiting<M>>() }
+    Cmds { last: 0, requests: [], waiting: Map.new<u64, Waiting<M>>(), lost: Set.new<u64>() }
 }
 
 priv fn Cmds.add<M>(mut c: Cmds<M>, move request: Request, move waiting: Waiting<M>) -> u64 {
@@ -176,23 +193,26 @@ pub fn Cmds.fetch<M>(mut c: Cmds<M>, move request: HttpRequest, move tag: M) -> 
     }, .Fetch(move tag))
 }
 
-/// Opens a WebSocket to a ws or wss `url` and sends [[Effects.socket]] of `tag` and each event.
-/// [[Cmds.cancel]] closes it.
-pub fn Cmds.connect<M>(mut c: Cmds<M>, url: str, move headers: Vec<Header>, move tag: M) -> u64 {
-    c.add(Request { id: 0, kind: "connect", url: url.clone(), headers }, .Socket(move tag))
+/// Opens a WebSocket and sends [[Effects.socket]] of `tag` and each event. [[Cmds.cancel]] closes it.
+pub fn Cmds.connect<M>(mut c: Cmds<M>, move request: SocketRequest, move tag: M) -> u64 {
+    let SocketRequest { url, headers, reconnect } = request
+    c.add(Request { id: 0, kind: "connect", url, headers, reconnect: flag(reconnect) }, .Socket(move tag))
 }
 
-/// Sends `text` on socket `id`, after what was sent before, even if it hasn't opened yet. False if the
-/// socket is gone.
+/// Whether socket `id` takes messages.
+priv fn Cmds.can_send<M>(c: Cmds<M>, id: u64) -> bool { c.waiting.contains(id) && !c.lost.contains(id) }
+
+/// Sends `text` on socket `id`, after what was sent before. Before the socket first opens, it waits
+/// for that. False, and not sent, if the socket is gone or lost.
 pub fn Cmds.send<M>(mut c: Cmds<M>, id: u64, text: str) -> bool {
-    if !c.waiting.contains(id) { return false }
+    if !c.can_send(id) { return false }
     c.requests.push(Request { id, kind: "send", text: text.clone() })
     true
 }
 
 /// Like [[Cmds.send]], for bytes.
 pub fn Cmds.send_bytes<M>(mut c: Cmds<M>, id: u64, bytes: [u8]) -> bool {
-    if !c.waiting.contains(id) { return false }
+    if !c.can_send(id) { return false }
     c.requests.push(Request { id, kind: "sendBytes", body: std.enc.base64_str(bytes, .Standard) })
     true
 }
@@ -201,6 +221,7 @@ pub fn Cmds.send_bytes<M>(mut c: Cmds<M>, id: u64, bytes: [u8]) -> bool {
 /// request or socket is also stopped; a running `perform` can't be, and finishes unheard.
 /// Does nothing if `id` has finished.
 pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
+    let _ = c.lost.remove(id)
     if c.waiting.remove(id) is .Some(_) {
         c.requests.push(Request { id, kind: "cancel" })
     }
@@ -217,6 +238,7 @@ pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
 pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable + std.Clone>(mut c: Cmds<M>, d: Delivery, bytes: [u8]) -> Option<M> {
     // A job's result is taken out of its box even when nobody wants it, which frees it.
     let result: Option<M> = if d.job == 0 { .None } else { .Some(std.hot.box_into_inner<M>(d.job)) }
+    if d.kind == "lost" && c.waiting.contains(d.id) { let _ = c.lost.insert(d.id) } else { let _ = c.lost.remove(d.id) }
     // Until the end, more will follow for the same tag.
     let waiting = if d.kind.is_empty() || d.kind == "closed" { c.waiting.remove(d.id) } else { c.waiting.lookup(d.id) }
     let .Some(found) = waiting else { return .None }
@@ -240,6 +262,7 @@ priv fn response(d: Delivery, bytes: [u8]) -> Response {
 priv fn event(d: Delivery, bytes: [u8]) -> SocketEvent {
     match d.kind {
         "open" => .Opened
+        "lost" => .Lost { why: d.error.clone(), retry_ms: d.retry_ms }
         "text" => .Text(std.text.from_utf8_lossy(bytes))
         "bytes" => .Bytes(bytes.to_vec())
         "closed" => .Closed { code: d.status, reason: d.error.clone() }

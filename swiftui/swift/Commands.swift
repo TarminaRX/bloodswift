@@ -14,6 +14,7 @@ struct Request: Decodable {
     let text: String?
     let progress: Bool?
     let stream: Bool?
+    let reconnect: Bool?
 }
 
 /// Mirrors `Header` in `cmds.blood`.
@@ -24,7 +25,7 @@ struct Header: Codable {
 
 /// Mirrors `Delivery` in `cmds.blood`.
 struct Delivery: Encodable {
-    let id: UInt64
+    var id: UInt64 = 0
     var kind = ""
     var job: UInt64 = 0
     var status = 0
@@ -33,6 +34,7 @@ struct Delivery: Encodable {
     var sent: Int64 = 0
     var received: Int64 = 0
     var total: Int64?
+    var retry_ms: Int64 = 0
 }
 
 /// Does what Blood's commands ask. It knows them only by id; their messages stay in Blood.
@@ -41,7 +43,7 @@ final class Commands {
     weak var store: Store?
     /// Timers, requests and open sockets, which can be cancelled.
     private var tasks: [UInt64: Task<Void, Never>] = [:]
-    private var sockets: [UInt64: Line] = [:]
+    private var sockets: [UInt64: Socket] = [:]
     /// Cancelled sockets that are still saying goodbye.
     private var closing = 0
     /// Background jobs, which can't.
@@ -76,10 +78,10 @@ final class Commands {
                 store?.work(id: r.id, job: r.job)
             case "cancel":
                 let task = tasks.removeValue(forKey: r.id)
-                if let line = sockets.removeValue(forKey: r.id) {
+                if let socket = sockets.removeValue(forKey: r.id) {
                     // Its task then ends by itself: cancelling that would cut the connection first.
                     closing += 1
-                    line.hangUp()
+                    socket.hangUp()
                 } else {
                     task?.cancel()
                 }
@@ -101,7 +103,7 @@ final class Commands {
         store = nil
         tasks.values.forEach { $0.cancel() }
         tasks = [:]
-        sockets.values.forEach { $0.socket.cancel(with: .goingAway, reason: nil) }
+        sockets.values.forEach { $0.drop() }
         sockets = [:]
         closing = 0
     }
@@ -160,58 +162,21 @@ final class Commands {
 
     private func connect(_ r: Request) {
         do {
-            let socket = session.webSocketTask(with: try urlRequest(r, schemes: ["ws", "wss"]))
-            // The default of 1 MB would end the connection on a larger message.
-            socket.maximumMessageSize = 64 << 20
+            let request = try urlRequest(r, schemes: ["ws", "wss"])
+            let socket = Socket(reconnect: r.reconnect == true) { [session] in Connection(session.webSocketTask(with: request)) }
             // Kept from the start, for messages sent along with the `connect`.
-            let line = Line(socket)
-            sockets[r.id] = line
+            sockets[r.id] = socket
             tasks[r.id] = Task {
-                let delivery = await listen(r.id, line)
-                if sockets[r.id] != nil { finish(delivery) } else { closing -= 1 }
+                let (end, _) = await socket.run { news, body in
+                    var news = news
+                    news.id = r.id
+                    self.tell(news, body: body)
+                }
+                if sockets[r.id] != nil { finish(Delivery(id: r.id, kind: end.kind, status: end.status, error: end.error)) } else { closing -= 1 }
             }
         } catch {
             let refused = Delivery(id: r.id, error: error.localizedDescription)
             tasks[r.id] = Task { if !Task.isCancelled { finish(refused) } }
-        }
-    }
-
-    /// Opens a socket and hands over its messages until it ends.
-    private func listen(_ id: UInt64, _ line: Line) async -> Delivery {
-        let socket = line.socket
-        socket.resume()
-        var silent = false
-        let pings = Task {
-            // Also keeps routers from dropping a quiet connection.
-            while true {
-                try? await Task.sleep(for: .seconds(20))
-                if Task.isCancelled { return }
-                if !line.ping() {
-                    silent = true
-                    return socket.cancel()
-                }
-            }
-        }
-        defer { pings.cancel() }
-        for await _ in line.opened { tell(Delivery(id: id, kind: "open")) }
-        do {
-            while true {
-                switch try await socket.receive() {
-                case .string(let text): tell(Delivery(id: id, kind: "text"), body: Data(text.utf8))
-                case .data(let data): tell(Delivery(id: id, kind: "bytes"), body: data)
-                @unknown default: break
-                }
-            }
-        } catch {
-            if silent { return Delivery(id: id, error: "the server stopped answering") }
-            if socket.closeCode != .invalid {
-                let reason = socket.closeReason.map { String(decoding: $0, as: UTF8.self) } ?? ""
-                return Delivery(id: id, kind: "closed", status: socket.closeCode.rawValue, error: reason)
-            }
-            if let http = socket.response as? HTTPURLResponse, http.statusCode != 101 {
-                return Delivery(id: id, error: "the server answered HTTP \(http.statusCode), not a WebSocket")
-            }
-            return Delivery(id: id, error: error.localizedDescription)
         }
     }
 }

@@ -121,9 +121,24 @@ test "a fetch keeps its tag until the end" {
 
 test "nothing is sent on a socket that is gone" {
     let c = Cmds.new<Probe>()
-    let id = c.connect("ws://example.invalid/", [], .Page)
+    let id = c.connect(SocketRequest { url: "ws://example.invalid/" }, .Page)
     assert c.send(id, "a") && c.send_bytes(id, [0u8])
     assert c.deliver(Delivery { id, kind: "closed", status: 1000 }, []).is_some()
     assert !c.send(id, "b") && !c.send_bytes(id, [0u8]) && !c.send(99, "c")
     assert c.take_requests().len() == 3
+}
+
+test "a lost socket takes no messages until it is back" {
+    let c = Cmds.new<Probe>()
+    let id = c.connect(SocketRequest { url: "ws://example.invalid/", reconnect: true }, .Page)
+    assert c.take_requests()[0].reconnect == .Some(true)
+    assert c.send(id, "early")
+    assert c.deliver(Delivery { id, kind: "lost", error: "gone", retry_ms: 900 }, []).is_some()
+    assert !c.send(id, "a") && !c.send_bytes(id, [0u8])
+    assert c.deliver(Delivery { id, kind: "open" }, []).is_some()
+    assert c.send(id, "b") && c.take_requests().len() == 2
+    // One lost for good, or cancelled while lost, leaves nothing behind.
+    assert c.deliver(Delivery { id, kind: "lost" }, []).is_some()
+    c.cancel(id)
+    assert c.deliver(Delivery { id, kind: "open" }, []).is_none() && !c.send(id, "c") && c.lost.is_empty()
 }

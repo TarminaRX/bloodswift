@@ -80,7 +80,7 @@ Replies can also arrive bit by bit. Each step is a message, and `cmds.cancel(id)
 ```blood
 let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path, progress: true }, .Downloading) // .Progress, then .Reply
 let _ = cmds.fetch(swiftui.HttpRequest { url, stream: true }, .Listening)                    // .Part, then .Reply
-s.socket = cmds.connect("wss://example.com/chat", [], .Talking)                              // .Opened, .Text, .Closed
+s.socket = cmds.connect(swiftui.SocketRequest { url, reconnect: true }, .Talking)            // .Opened, .Text, .Lost
 let _ = cmds.send(s.socket, "hello")
 ```
 
@@ -90,7 +90,8 @@ To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](
 
 ## On an iPhone
 
-`ios/build.sh` builds the to-do app, then signs, installs and opens it. It needs iOS 17 or later, and an
+`ios/build.sh` builds the to-do app, then signs, installs and opens it; `ios/build.sh live` does the same
+for the live example. It needs iOS 17 or later, and an
 Apple ID with an "Apple Development" certificate in Xcode > Settings > Accounts. With a free account the
 app stops opening after 7 days; run the script again to renew it.
 
@@ -102,7 +103,8 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 - **Every change sends the whole view.** That takes about 0.02 ms for a small screen and 2.2 ms for 500
   rows on an M5, before SwiftUI draws.
 - **Request headers** are plain ASCII.
-- **A WebSocket doesn't reconnect by itself.** A server that stops answering is noticed within 40
+- **A WebSocket reconnects only with `reconnect: true`**, and starts afresh: sign in again on `.Opened`.
+  Messages on their way when it drops can be lost. A server that stops answering is noticed within 40
   seconds.
 - **A busy stream redraws the screen for every part.** Wikipedia's live edits take about 15% of one M5
   core.

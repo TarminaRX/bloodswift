@@ -36,6 +36,16 @@ priv fn script(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
                 s.events.push(if b.len() < 10 { "bytes ${std.enc.hex_str(b)}" } else { "bytes ${b.len()}" })
             }
             .Closed { code, reason } => s.events.push("closed $code $reason")
+            .Lost { retry_ms, .. } => {
+                assert retry_ms <= 30000
+                // Refused while the connection is down.
+                let sent = cmds.send(1, "lost")
+                s.events.push("lost $sent")
+                // Three in a row is enough for these tests.
+                let losses: u64 = 0
+                for e in s.events { if e.starts_with("lost") { losses += 1 } }
+                if losses == 3 { cmds.cancel(1) }
+            }
             .Failed(why) => s.events.push("failed $why")
         }
         _ => ()
@@ -243,6 +253,7 @@ priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.
                 std.sys.Net.send(client, frame(130, big))?
             }
             "close" => std.sys.Net.send(client, frame(136, [15u8, 161, 'd', 'o', 'n', 'e']))?
+            "restart" => std.sys.Net.send(client, frame(136, [3u8, 244]))? // 1012
             "ask" => std.sys.Net.send(client, frame(129, std.bytes.of_str("bye?")))?
             "drop" => return log
             "last" => ()
@@ -253,9 +264,9 @@ priv fn talk(listener: std.os.Fd) -> Vec<str> needs { std.sys.Net } fails { std.
     log
 }
 
-priv fn connect(port: u16, first: str) -> Vec<str> needs { swiftui.Sys, TestCalls } {
+priv fn connect(port: u16, first: str, reconnect: bool = false) -> Vec<str> needs { swiftui.Sys, TestCalls } {
     let cmds = swiftui.Cmds.new<Msg>()
-    let id = cmds.connect("ws://127.0.0.1:$port/", [swiftui.Header { name: "X-Token", value: "abc" }], .Talking)
+    let id = cmds.connect(swiftui.SocketRequest { url: "ws://127.0.0.1:$port/", headers: [swiftui.Header { name: "X-Token", value: "abc" }], reconnect }, .Talking)
     // Before it opens, in the same batch.
     if !first.is_empty() { assert cmds.send(id, first) }
     play(move cmds)
@@ -306,7 +317,56 @@ test "cancelling closes a socket politely, and losing one is told apart" {
             assert got == ["failed the server answered HTTP 404, not a WebSocket"]
         }
         let cmds = swiftui.Cmds.new<Msg>()
-        let _ = cmds.connect("https://example.invalid/", [], .Talking)
+        let _ = cmds.connect(swiftui.SocketRequest { url: "https://example.invalid/", reconnect: true }, .Talking)
         assert play(move cmds) == ["failed not a ws or wss address: https://example.invalid/"]
+    }
+}
+
+test "a socket comes back after the connection drops or the server restarts" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        for first in ["drop", "restart"] {
+            scope {
+                let server = fork {
+                    let _ = talk(listener)?
+                    talk(listener)?
+                }
+                let got = connect(port, first, true)
+                let heard = std.tasks.Task.join(move server)?
+                // What was sent early isn't repeated; what the app sends on opening is.
+                assert heard[0] == "token" && heard[1] == "héllo 👋"
+                assert got[0] == "open" && got[1] == "lost false" && got[2] == "open"
+                // The server's goodbye is final.
+                assert got[got.len() - 1] == "closed 4001 done"
+            }
+        }
+    }
+}
+
+test "a socket keeps trying to open, unless the server refuses it" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, TestCalls } {
+        let listener = listen()?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork {
+                let _ = drip(listener, "HTTP/1.1 503 Busy\r\nContent-Length: 0", [], 1)?
+                talk(listener)?
+            }
+            let got = connect(port, "early", true)
+            let heard = std.tasks.Task.join(move server)?
+            // Sent before the first try failed, and still delivered.
+            assert heard[1] == "early" && got[0] == "lost false" && got[1] == "open" && got[2] == "text early"
+        }
+        scope {
+            let server = fork { drip(listener, "HTTP/1.1 401 No\r\nContent-Length: 0", [], 1)? }
+            let got = connect(port, "", true)
+            assert std.tasks.Task.join(move server).is_ok()
+            assert got == ["failed the server answered HTTP 401, not a WebSocket"]
+        }
+        // Nobody there. The script cancels at the third loss, which must end it at once.
+        assert connect(1, "never", true) == ["lost false", "lost false", "lost false"]
     }
 }

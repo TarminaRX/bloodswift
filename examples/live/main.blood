@@ -157,7 +157,7 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .SocketUrl(text) => s.socket_url = text
         .Connect => {
             s.talk = []
-            s.socket = cmds.connect(s.socket_url, [], .Talking)
+            s.socket = cmds.connect(swiftui.SocketRequest { url: s.socket_url.clone(), reconnect: true }, .Talking)
         }
         .Disconnect => {
             cmds.cancel(s.socket)
@@ -169,6 +169,10 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
             .Opened => {
                 s.open = true
                 note(mut s.talk, "Connected")
+            }
+            .Lost { why, retry_ms } => {
+                s.open = false
+                note(mut s.talk, "Lost: $why Trying again within ${(retry_ms + 999) / 1000} s")
             }
             .Text(text) => note(mut s.talk, "← $text")
             .Bytes(bytes) => note(mut s.talk, "← ${bytes.len()} bytes")
@@ -228,9 +232,13 @@ priv extern service Callbacks {
     @c_symbol("live_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
 }
 
-pub fn main() {
+/// Starts the app: `main` calls it on the Mac, `ios/app/Start.swift` on the iPhone.
+@export("live_start")
+pub fn launch() {
     provide { swiftui.Sys, Callbacks, foundation.Live } {
         let folder = "${foundation.caches_dir()}/dev.bloodswift.live"
         swiftui.run<State, Msg>("Blood live", start(move folder), swiftui.Cmds.new<Msg>(), Callbacks.call())
     }
 }
+
+pub fn main() { launch() }
