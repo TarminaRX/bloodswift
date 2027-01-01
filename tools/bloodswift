@@ -1,0 +1,372 @@
+#!/bin/sh
+# Makes, runs and ships bloodswift apps from any folder. `bloodswift help` lists the commands.
+#
+# An app is its own Blood workspace. Every command copies the library from this checkout into the
+# app's `.bloodswift/lib/`, because Blood only accepts packages that are real folders inside the
+# workspace, and a fetched package would arrive without the compiled Swift half.
+#
+# This is a shell script, not Blood, so that it needs no build and can still say what to do when
+# Blood is missing or the wrong version.
+set -eu
+
+say() { printf 'bloodswift: %s\n' "$1" >&2; shift; [ $# -eq 0 ] || printf '  %s\n' "$@" >&2; }
+die() { say "$@"; exit 1; }
+
+usage() {
+  cat <<'EOF'
+bloodswift new NAME        start an app in a new folder
+bloodswift run             build it and open it on this Mac
+bloodswift test [ARGS]     run its tests (arguments go to `blood test`)
+bloodswift build           make build/NAME.app
+bloodswift iphone          sign it, install it and open it on your iPhone
+bloodswift iphone --unsigned   only check that it builds for an iPhone
+
+`iphone` takes DEVICE=<udid>, BUNDLE_ID=<id> and TEAM_ID=<id> from the environment.
+EOF
+}
+
+# The checkout this script is in, found through the installed link.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+home=$(CDPATH='' cd "$(dirname "$self")/.." && pwd -P)
+
+pin_in() { [ ! -f "$1" ] || sed -n 's/.*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' "$1" | head -1; }
+# The Blood version the library was tested with: the checkout's own pin.
+tested=$(pin_in "$home/workspace.blood")
+
+# --- The app ---
+
+find_project() {
+  project=$PWD
+  until [ -f "$project/package.blood" ] && [ -f "$project/main.blood" ]; do
+    [ "$project" != / ] || die "There's no app here (no package.blood and main.blood)." \
+      "Go into your app's folder, or make one: bloodswift new hello"
+    project=$(dirname "$project")
+  done
+  work=$project/.bloodswift
+}
+
+setting() {
+  [ ! -f "$project/app.toml" ] ||
+    sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$project/app.toml" | head -1
+}
+
+at_least() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -t. -k1,1n -k2,2n | head -1)" = "$2" ]; }
+
+load_config() {
+  if [ -f "$project/app.toml" ]; then
+    bad=$(grep -vnE '^[[:space:]]*(#.*)?$|^[[:space:]]*(name|id|version|icon|macos|ios)[[:space:]]*=[[:space:]]*"[^"]*"[[:space:]]*(#.*)?$' "$project/app.toml" || true)
+    [ -z "$bad" ] || die "app.toml, line ${bad%%:*}: not understood." \
+      'Each line is name, id, version, icon, macos or ios = "..."'
+  fi
+  pkg=$(grep -o 'name:[[:space:]]*"[^"]*"' "$project/package.blood" | head -1 | cut -d'"' -f2)
+  space=$(sed -n 's/^namespace[[:space:]]\{1,\}\([A-Za-z0-9_.]*\).*/\1/p' "$project/main.blood" | head -1)
+  [ -n "$pkg" ] && [ -n "$space" ] || die 'package.blood needs a name, and main.blood a `namespace` line.'
+
+  name=${APP_NAME:-$(setting name)}
+  [ -n "$name" ] || name=$(capitalise "$pkg")
+  id=${BUNDLE_ID:-$(setting id)}
+  id=${id:-dev.bloodswift.$pkg}
+  version=$(setting version)
+  version=${version:-1.0}
+  macos=$(setting macos)
+  macos=${macos:-15.0}
+  ios=$(setting ios)
+  ios=${ios:-17.0}
+  icon=$(setting icon)
+
+  case $name in */* | .*) die "app.toml: the name can't hold a slash or start with a dot: $name" ;; esac
+  printf '%s' "$id" | grep -qE '^[A-Za-z0-9.-]+$' ||
+    die "app.toml: an id holds only letters, digits, dots and hyphens: $id"
+  printf '%s' "$version" | grep -qE '^[0-9]+(\.[0-9]+){0,2}$' ||
+    die "app.toml: a version is one to three numbers, such as 1.2.0: $version"
+  at_least "$macos" 15.0 || die "app.toml: macos must be 15.0 or later: $macos"
+  at_least "$ios" 17.0 || die "app.toml: ios must be 17.0 or later: $ios"
+  [ -z "$icon" ] || [ -f "$project/$icon" ] || die "app.toml names an icon that isn't there: $icon"
+}
+
+capitalise() { printf '%s%s' "$(printf %s "$1" | cut -c1 | tr '[:lower:]' '[:upper:]')" "$(printf %s "$1" | cut -c2-)"; }
+
+# --- The tools ---
+
+need_blood() {
+  command -v blood >/dev/null || die "Blood isn't installed (there is no \`blood\` on your PATH)." \
+    "Install Blood $tested from https://blood-lang.org/ and run this again."
+  want=$(pin_in "$project/workspace.blood")
+  want=${want:-$tested}
+  have=$(blood --version 2>&1) || die "\`blood --version\` failed:" "$have"
+  have=$(printf '%s\n' "$have" | awk 'NR == 1 { print $2 }')
+  if [ "$have" != "$want" ]; then
+    # An installed toolchain is enough: the pin in workspace.blood switches to it.
+    blood toolchain list 2>/dev/null | grep -qwF "$want" ||
+      die "This app needs Blood $want, and you have $have." "Run: blood toolchain install $want"
+    [ -z "${BLOOD_TOOLCHAIN:-}" ] || say "warning: BLOOD_TOOLCHAIN=$BLOOD_TOOLCHAIN overrides this app's Blood $want."
+  fi
+  [ "$want" = "$tested" ] || say "warning: workspace.blood pins Blood $want; this bloodswift was tested with $tested."
+}
+
+need_xcode() {
+  [ "$(uname -m)" = arm64 ] || die 'bloodswift needs an Apple silicon Mac.'
+  if out=$(xcodebuild -version 2>&1); then return; fi
+  case $out in *license*) die "Xcode's licence isn't accepted yet." 'Run: sudo xcodebuild -license accept' ;; esac
+  die "Xcode isn't set up." 'Install Xcode from the App Store and open it once. If it is installed, run:' \
+    'sudo xcode-select -s /Applications/Xcode.app'
+}
+
+# --- Building ---
+
+# Copies the library's packages into folder $1, without their tests.
+sync_lib() {
+  mkdir -p "$1"
+  for manifest in "$home"/*/package.blood; do
+    from=${manifest%/package.blood}
+    rsync -a --delete --exclude lib --exclude '*_tests.blood' --exclude .DS_Store "$from/" "$1/${from##*/}/"
+  done
+}
+
+prepare() {
+  need_blood
+  need_xcode
+  load_config
+  [ -f "$project/workspace.blood" ] || die "There's no workspace.blood in $project." 'It needs this line:' \
+    "Workspace { members: [\".\", \".bloodswift/lib/*\"], toolchain: \"$tested\" }"
+  sync_lib "$work/lib"
+  [ -f "$project/package.lock" ] || cp "$home/package.lock" "$project/package.lock"
+  out=$(cd "$project" && blood pkg fetch 2>&1) || die "Couldn't fetch Blood's packages:" "$out"
+
+  swiftui=$work/lib/swiftui
+  stamp="$macos $(xcrun swiftc --version 2>/dev/null | head -1) $(cat "$swiftui"/build.sh "$swiftui"/swift/*.swift | shasum)"
+  if [ ! -f "$swiftui/lib/libBloodSwiftUI.a" ] || [ "$(cat "$work/swiftui.stamp" 2>/dev/null)" != "$stamp" ]; then
+    echo 'Compiling the SwiftUI renderer...'
+    MACOSX_DEPLOYMENT_TARGET=$macos "$swiftui/build.sh" || die 'The Swift half did not compile; see above.'
+    printf '%s' "$stamp" >"$work/swiftui.stamp"
+  fi
+}
+
+# Draws `$icon` for platform $1 into folder $2.
+draw_icon() { xcrun swift "$home/tools/icon.swift" "$1" "$project/$icon" "$2" || die "Couldn't draw the icon from $icon."; }
+
+# Sets the string $2 in the plist $1 to $3.
+plist() { plutil -insert "$2" -string "$3" "$1"; }
+
+build_app() {
+  mkdir -p "$work/mac" "$project/build"
+  entry=$(grep -o 'entry:[[:space:]]*"[^"]*"' "$project/package.blood" | head -1 | cut -d'"' -f2)
+  (cd "$project" && MACOSX_DEPLOYMENT_TARGET=$macos blood build "${entry:-$space.main}" --release -o "$work/mac/app") ||
+    die 'The app did not build; see above.'
+
+  # Assembled aside, so that a failure leaves the last good app.
+  app=$project/build/$name.app
+  new=$work/mac/new.app
+  rm -rf "$new"
+  mkdir -p "$new/Contents/MacOS" "$new/Contents/Resources"
+  cp "$work/mac/app" "$new/Contents/MacOS/$name"
+  info=$new/Contents/Info.plist
+  plutil -create xml1 "$info"
+  plist "$info" CFBundleExecutable "$name"
+  plist "$info" CFBundleIdentifier "$id"
+  plist "$info" CFBundleName "$name"
+  plist "$info" CFBundleDisplayName "$name"
+  plist "$info" CFBundlePackageType APPL
+  plist "$info" CFBundleShortVersionString "$version"
+  plist "$info" CFBundleVersion "$version"
+  plist "$info" LSMinimumSystemVersion "$macos"
+  plutil -insert NSHighResolutionCapable -bool true "$info"
+  if [ -n "$icon" ]; then
+    stamp=$(cat "$project/$icon" "$home/tools/icon.swift" | shasum)
+    if [ ! -f "$work/mac/AppIcon.icns" ] || [ "$(cat "$work/mac/icon.stamp" 2>/dev/null)" != "$stamp" ]; then
+      rm -rf "$work/mac/AppIcon.iconset"
+      draw_icon mac "$work/mac/AppIcon.iconset"
+      iconutil -c icns -o "$work/mac/AppIcon.icns" "$work/mac/AppIcon.iconset"
+      printf '%s' "$stamp" >"$work/mac/icon.stamp"
+    fi
+    cp "$work/mac/AppIcon.icns" "$new/Contents/Resources/"
+    plist "$info" CFBundleIconFile AppIcon
+  fi
+  out=$(codesign --force --sign - "$new" 2>&1) || die "Couldn't sign the app:" "$out"
+  rm -rf "$app"
+  mv "$new" "$app"
+}
+
+# --- The iPhone ---
+
+# An iPhone app starts in Swift, so Blood's `main` needs a C name. It gets one in a copy of the app,
+# in $stage, beside the Xcode project that links it.
+stage_ios() {
+  mkdir -p "$stage/src/app" "$stage/app" "$stage/swiftui"
+  sync_lib "$stage/src/lib"
+  rsync -a --delete --delete-excluded --exclude '/.*' --exclude /build --exclude /workspace.blood \
+    --exclude '*_tests.blood' "$project/" "$stage/src/app/"
+  printf 'Workspace { members: ["app", "lib/*"], toolchain: "%s" }\n' "$want" >"$stage/src/workspace.blood"
+  if [ -f "$project/package.lock" ]; then cp "$project/package.lock" "$stage/src/"; else cp "$home/package.lock" "$stage/src/"; fi
+  printf 'namespace %s\n\n@export("app_start")\npub fn app_start() { main() }\n' "$space" >"$stage/src/app/app_start.blood"
+  grep -q 'ffi: Ffi {}' "$stage/src/app/package.blood" ||
+    die 'For the iPhone, package.blood needs this line, exactly: ffi: Ffi {}'
+  sed -i '' 's/ffi: Ffi {}/ffi: Ffi { symbols: ["app_start"] }/' "$stage/src/app/package.blood"
+  out=$(cd "$stage/src" && blood pkg fetch 2>&1) || die "Couldn't fetch Blood's packages:" "$out"
+  (cd "$stage/src/app" &&
+    blood build "$space" --emit staticlib --target ios-arm64 --emit-header "$stage/app.h" -o "$stage/libapp.a") ||
+    die 'The app did not build for the iPhone; see above.'
+
+  rsync -a --delete "$home/ios/App.xcodeproj/" "$stage/App.xcodeproj/"
+  rsync -a --delete "$home/ios/app/" "$stage/app/"
+  cp "$home/ios/Info.plist" "$stage/"
+  rsync -a --delete "$stage/src/lib/swiftui/swift/" "$stage/swiftui/"
+  [ -z "$icon" ] || draw_icon ios "$stage/app/Assets.xcassets"
+}
+
+xcode() {
+  # Xcode doesn't notice a new libapp.a by itself.
+  rm -rf "$product"
+  set -- "$@" PRODUCT_NAME="$name" PRODUCT_BUNDLE_IDENTIFIER="$id" MARKETING_VERSION="$version" \
+    CURRENT_PROJECT_VERSION="$version" IPHONEOS_DEPLOYMENT_TARGET="$ios"
+  [ -z "$icon" ] || set -- "$@" ASSETCATALOG_COMPILER_APPICON_NAME=AppIcon
+  # The linker warns that Blood's objects are for iOS 17.4; app/Wait.c covers what that needs.
+  xcodebuild -project "$stage/App.xcodeproj" -scheme App -derivedDataPath "$stage/xcode" "$@" build \
+    >"$stage/xcodebuild.log" 2>&1 && return
+  grep 'error:' "$stage/xcodebuild.log" >&2 || tail -20 "$stage/xcodebuild.log" >&2
+  explain "$stage/xcodebuild.log"
+  die "xcodebuild failed. Full log: $stage/xcodebuild.log"
+}
+
+# Says what to do about a failure in the log $1, for the ones we know.
+explain() {
+  if grep -qiE 'device is locked|unlock .* to continue|could not be, unlocked|BSErrorCodeDescription = Locked' "$1"; then
+    die 'The iPhone is locked.' 'Unlock it and run this again.'
+  elif grep -qiE 'developer mode (is )?disabled|enable developer mode' "$1"; then
+    die 'Developer Mode is off on the iPhone.' 'Turn it on in Settings > Privacy & Security > Developer Mode.'
+  elif grep -qiE 'no account for team|no accounts:' "$1"; then
+    die "Xcode isn't signed in to the account of your certificate." 'Add your Apple ID in Xcode > Settings > Accounts.'
+  elif grep -qiE 'maximum.*app ids|app id limit|may only register' "$1"; then
+    die 'Your free Apple account has no new app ids left this week.' \
+      'Use an id you made before: BUNDLE_ID=<id> bloodswift iphone (it replaces that app on the phone).'
+  elif grep -qiE 'cannot be registered to your development team' "$1"; then
+    die "Someone else holds the id $id." 'Change `id` in app.toml.'
+  elif grep -qiE 'maximum number of (installed )?apps|free development profile' "$1"; then
+    die 'A free Apple account can have only three of its apps on a phone.' 'Delete one from the iPhone and run this again.'
+  fi
+}
+
+iphone() {
+  unsigned=
+  case ${1:-} in --unsigned) unsigned=1 ;; '') ;; *) die "iphone doesn't take $1" ;; esac
+  find_project
+  need_blood
+  need_xcode
+  load_config
+  stage=${BLOODSWIFT_IOS_STAGE:-$work/ios}
+  product=$stage/xcode/Build/Products/Release-iphoneos/$name.app
+
+  if [ -z "$unsigned" ]; then
+    # Before the build, so that a missing phone or certificate is reported at once.
+    security find-identity -v -p codesigning | grep -q 'Apple Development' ||
+      die 'No Apple Development certificate.' \
+        'In Xcode > Settings > Accounts: add your Apple ID, then Manage Certificates > + > Apple Development.'
+    team=${TEAM_ID:-$(security find-certificate -c 'Apple Development' -p |
+      openssl x509 -noout -subject -nameopt multiline | awk '/organizationalUnitName/ { print $3 }')}
+    [ -n "$team" ] || die 'No team id on your certificate.' 'Run: TEAM_ID=... bloodswift iphone'
+    device=${DEVICE:-$(xcrun devicectl list devices --filter "Model CONTAINS 'iPhone' AND State != 'unavailable'" \
+      --hide-default-columns --columns udid --hide-headers 2>/dev/null | awk 'NR == 1 && /^[0-9A-F-]+ *$/ { print $1 }')}
+    [ -n "$device" ] || die 'No iPhone found.' 'Plug it in, unlock it and tap Trust, then run this again.'
+    ! xcrun devicectl device info lockState --device "$device" 2>/dev/null | grep -q 'passcodeRequired: true' ||
+      die 'The iPhone is locked.' 'Unlock it and run this again.'
+  fi
+
+  stage_ios
+
+  if [ -n "$unsigned" ]; then
+    xcode -destination generic/platform=iOS CODE_SIGNING_ALLOWED=NO
+    echo "Built (unsigned): $product"
+    return
+  fi
+
+  # Automatic signing: Xcode registers the phone and makes the provisioning profile.
+  xcode -destination "id=$device" -allowProvisioningUpdates -allowProvisioningDeviceRegistration \
+    DEVELOPMENT_TEAM="$team"
+  log=$stage/devicectl.log
+  xcrun devicectl device install app --device "$device" "$product" >"$log" 2>&1 || {
+    cat "$log" >&2
+    explain "$log"
+    die "Couldn't install the app on the iPhone."
+  }
+  xcrun devicectl device process launch --device "$device" --terminate-existing "$id" >"$log" 2>&1 || {
+    cat "$log" >&2
+    explain "$log"
+    die 'Installed, but it did not open.' 'Unlock the phone. The first time, also trust yourself:' \
+      'Settings > General > VPN & Device Management > your Apple ID > Trust.'
+  }
+  echo "$name is open on your iPhone."
+}
+
+# --- The commands ---
+
+new() {
+  [ $# -eq 1 ] || die 'Name your app: bloodswift new hello'
+  dir=$1
+  case $dir in -*) die "Not an app name: $dir" ;; esac
+  [ ! -e "$dir" ] || [ -d "$dir" ] && [ -z "$(ls -A "$dir" 2>/dev/null)" ] ||
+    die "$dir already exists and isn't empty." 'Pick another name.'
+  case $dir in . | ./) base=$(basename "$PWD") ;; *) base=$(basename "$dir") ;; esac
+  printf '%s' "$base" | LC_ALL=C grep -qE '^[A-Za-z][A-Za-z0-9 _-]*$' ||
+    die "Start the name with a letter, and use letters, digits, spaces, - and _: $base"
+  pkg=$(printf %s "$base" | tr '[:upper:] -' '[:lower:]__')
+  case $pkg in
+    std | objc | swiftui | foundation | security | appkit | break | const | continue | else | enum | false | fn | \
+      for | if | let | loop | match | move | mut | namespace | priv | recur | region | return | self | struct | \
+      test | true | while)
+      die "Blood already uses the name '$pkg'." 'Pick another.' ;;
+  esac
+  name=$(capitalise "$base")
+  id=com.example.$(printf %s "$pkg" | tr _ -).$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+
+  mkdir -p "$dir"
+  for file in main.blood main_tests.blood package.blood workspace.blood app.toml icon.svg gitignore; do
+    case $file in gitignore) to=.gitignore ;; *) to=$file ;; esac
+    sed -e "s/{{pkg}}/$pkg/g" -e "s/{{name}}/$name/g" -e "s/{{id}}/$id/g" -e "s/{{blood}}/$tested/g" \
+      "$home/tools/template/$file" >"$dir/$to"
+  done
+  cp "$home/package.lock" "$dir/"
+  # So that `blood test` and editors work before the first build.
+  sync_lib "$dir/.bloodswift/lib"
+  printf 'Made %s. Next:\n  cd "%s"\n  bloodswift run\n' "$name" "$dir"
+}
+
+command=${1:-help}
+[ $# -eq 0 ] || shift
+case $command in
+  new) new "$@" ;;
+  build)
+    find_project
+    prepare
+    build_app
+    echo "Built $app"
+    ;;
+  run)
+    find_project
+    prepare
+    build_app
+    # Run from inside the bundle, so that what the app prints stays here and ctrl-C quits it. Its
+    # window would open behind the terminal: once macOS knows the app, `open` brings it forward.
+    (
+      tries=100
+      until lsappinfo list | grep -qF "pid = $$ "; do
+        [ $((tries -= 1)) -gt 0 ] || exit
+        sleep 0.1
+      done
+      open "$app"
+    ) >/dev/null 2>&1 &
+    exec "$app/Contents/MacOS/$name" "$@"
+    ;;
+  test)
+    find_project
+    prepare
+    cd "$project"
+    MACOSX_DEPLOYMENT_TARGET=$macos exec blood test "$@"
+    ;;
+  iphone) iphone "$@" ;;
+  help | -h | --help) usage ;;
+  *) usage >&2; die "There is no command \`$command\`." ;;
+esac

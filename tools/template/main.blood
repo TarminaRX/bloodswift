@@ -1,0 +1,33 @@
+/// {{name}}: type a name, press the button, get greeted.
+namespace {{pkg}}
+
+pub struct State { name: str, greeting: str }
+
+@derive(swiftui.Message)
+pub enum Msg {
+    Name(str)
+    Greet
+}
+
+pub fn start() -> State {
+    State { name: "", greeting: "Hello!" }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
+    match move msg {
+        .Name(name) => s.name = name
+        .Greet => s.greeting = "Hello, ${s.name}!"
+    }
+}
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    .Column([
+        .Styled(.Text(s.greeting.clone()), [.Font(.Title)]),
+        .Field("Your name", s.name.clone(), { move t => .Name(t) }),
+        .Button("Greet", .Greet),
+    ])
+}
+
+pub fn main() {
+    provide { swiftui.Live } { swiftui.run("{{name}}", start(), view, update) }
+}
