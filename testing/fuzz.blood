@@ -96,6 +96,9 @@ priv fn rename(a: Action, word: str, by: str) -> Action {
         .Type(name, text) => .Type(swap(name, word, short, by), if text == word { by.clone() } else { text.clone() })
         .Click(name) => .Click(swap(name, word, short, by))
         .Toggle(name) => .Toggle(swap(name, word, short, by))
+        .Delete(name) => .Delete(swap(name, word, short, by))
+        .Select(name) => .Select(swap(name, word, short, by))
+        .Move(name, to) => .Move(swap(name, word, short, by), to)
         _ => a.clone()
     }
 }

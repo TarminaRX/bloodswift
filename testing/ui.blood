@@ -115,8 +115,11 @@ pub fn Ui.mentions<S: App<M> + std.Storable, M: swiftui.Message + std.Portable +
     ui.page().says(part, true)
 }
 
-priv fn every_role() -> [Role; 9] {
-    [Role.Press, Role.Toggle, Role.Field, Role.Slider, Role.Stepper, Role.Picker, Role.Tab, Role.Progress, Role.Image]
+priv fn every_role() -> [Role; 18] {
+    [
+        Role.Press, Role.Toggle, Role.Field, Role.Slider, Role.Stepper, Role.Picker, Role.Tab, Role.Progress, Role.Image,
+        Role.Submit, Role.Focus, Role.DoubleClick, Role.Hold, Role.Drag, Role.Hover, Role.Delete, Role.Select, Role.Move,
+    ]
 }
 
 /// Whether there is a control called `name`.
@@ -147,7 +150,9 @@ fn Page.only(page: Page, name: str, roles: [Role]) -> std.Result<u64, str> {
         }
     }
     let what = if roles.len() > 1 && roles[0] == .Press { "thing to click" } else { role_name(roles[0]) }
-    let plural = if what == "thing to click" { "things to click" } else { "${what}s" }
+    let plural = if what.starts_with("thing ") || what.starts_with("row ") || what.starts_with("field ") {
+        what.replace("thing ", "things ").replace("row ", "rows ").replace("field ", "fields ")
+    } else { "${what}s" }
     let called = if name.is_empty() { "without a label" } else { "called \"$name\"" }
     if found.is_empty() {
         let other = page.find(name, every_role())
@@ -172,7 +177,10 @@ fn Page.only(page: Page, name: str, roles: [Role]) -> std.Result<u64, str> {
 fn Page.usable(page: Page, name: str, roles: [Role]) -> std.Result<u64, str> {
     let found = page.only(name, roles)
     if found is .Ok(i) {
-        if page.controls[i].disabled { return .Err("the ${role_name(page.controls[i].role)} \"$name\" is disabled") }
+        if page.controls[i].disabled {
+            let why = if page.modal.is_some() { "disabled, or behind the sheet or dialog that is up" } else { "disabled" }
+            return .Err("the ${role_name(page.controls[i].role)} \"$name\" is $why")
+        }
     }
     found
 }

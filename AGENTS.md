@@ -36,9 +36,9 @@ the code. Doc comments say what a caller can't guess.
 |---|---|
 | `swiftui/app.blood` | `run`, `App`, and the turns Swift asks for |
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
-| `swiftui/view.blood`, `node.blood`, `style.blood` | The view tree, its JSON, styles |
+| `swiftui/view.blood`, `extra.blood`, `node.blood`, `style.blood` | The view tree, what `.With` adds, its JSON, styles |
 | `swiftui/diff.blood` | What to send Swift: the changes since the last tree |
-| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
+| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `NodeView`, `Extras` (what `.With` adds), `Containers` (lists, stacks, tabs), `Style`, `Commands`, `Http`, `Socket` |
 | `testing/` | The test kit, `swiftui.testing`. `screen.blood` alone knows node kinds; teach it new controls |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
@@ -68,6 +68,10 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - The installed version is 0.0.25. Online docs describe newer ones. Trust `blood guide TOPIC`,
   `blood show --docs NAME`, `blood map --sig 'std.x*'`, and grep
   `~/.blood/toolchains/v0.0.25/share/skill/references/`. Don't upgrade or change the toolchain.
+- Generic functions that call each other and move an `M` out of a view tree can take `blood check`
+  minutes, or hang it. `message` reads the tree and clones the one message.
+- An iPhone crashes if Blood is told something while SwiftUI is redrawing, as it changes a selection or
+  pops a page, and it is a step late with a copy of the tree kept in `@State`. See `choice`.
 - Only `main`, tests and exports can `provide` a layer. Anything else says `needs`.
 - A closure that captures can't be stored. `fn(T) -> R` values can, and `{ move t => .Draft(t) }` is one.
   `std.hot` boxes refuse even those.

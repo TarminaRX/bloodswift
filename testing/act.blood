@@ -142,9 +142,11 @@ fn Ui.event<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.St
     text: str,
     value: f64,
     update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+    args: Vec<f64> = [],
 ) {
     let at: u64 = 0
-    let .Some(m) = swiftui.message<M>(move App.draw(ui.state), swiftui.Event { id, text: text.clone(), value }, mut at) else { return }
+    let ev = swiftui.Event { id, text: text.clone(), value, args: args.clone() }
+    let .Some(m) = swiftui.message<M>(move App.draw(ui.state), ev, mut at) else { return }
     ui.turn(move m, update)
 }
 
@@ -161,6 +163,8 @@ fn Ui.keys<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Sto
         one.push_char(c)
         strokes.push(one)
     }
+    // Clicking into the field comes first.
+    if ui.focus(name, update) is .Some(why) { return .Some(why) }
     // Deleting is one keystroke: everything is selected.
     let erase = strokes.is_empty()
     if erase { strokes.push("") }
@@ -286,6 +290,8 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
                     if !(tab && page.controls[i].on) {
                         ui.event(page.controls[i].id, "", if tab { page.controls[i].tab.to_f64() } else { 0.0 }, update)
                     }
+                    // Any button closes its dialog. If the app still shows it, the renderer says it was closed.
+                    if !page.controls[i].dialog.is_empty() { ui.close_dialog(page.controls[i].dialog, update) }
                     .None
                 }
                 .Err(why) => .Some(why)
@@ -345,16 +351,112 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
         .Decrease(name) => ui.nudge(name, false, update)
         .Back => {
             let page = ui.page()
-            let open: Option<u64> = .None
-            for c in page.controls {
-                if c.role == .Tab && c.on { open = .Some(c.id) }
-            }
-            match open {
+            match page.back {
                 .Some(id) => {
-                    ui.event(id, "", 0.0 - 1.0, update)
+                    ui.event(id, "", page.back_value, update)
                     .None
                 }
                 .None => .Some("there is no page to go back from")
+            }
+        }
+        .Dismiss => {
+            let page = ui.page()
+            match page.modal {
+                .Some(id) => {
+                    ui.event(id, "", 0.0, update)
+                    .None
+                }
+                .None => .Some("there is no sheet or dialog to dismiss")
+            }
+        }
+        .Refresh => {
+            let page = ui.page()
+            match page.refresh {
+                .Some(id) => {
+                    ui.event(id, "", 0.0, update)
+                    .None
+                }
+                .None => .Some("there is no list to pull down")
+            }
+        }
+        .Dark(on) => {
+            let page = ui.page()
+            match page.dark {
+                .Some(id) => {
+                    ui.event(id, "", if on { 1.0 } else { 0.0 }, update)
+                    .None
+                }
+                .None => .Some("nothing on screen asks about Dark Mode")
+            }
+        }
+        .Focus(name) => ui.focus(name, update)
+        .Submit(name) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Field]) {
+                .Ok(i) => {
+                    // Return in a field with nothing to do with it does nothing.
+                    for c in page.controls {
+                        if c.role == .Submit && c.value == page.controls[i].id.to_f64() {
+                            ui.event(c.id, "", 0.0, update)
+                            break
+                        }
+                    }
+                    .None
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Delete(name) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Delete]) {
+                .Ok(i) => {
+                    ui.event(page.controls[i].id, page.controls[i].text, 0.0, update)
+                    .None
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Select(name) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Select]) {
+                .Ok(i) => {
+                    if !page.controls[i].on { ui.event(page.controls[i].id, page.controls[i].text, 0.0, update) }
+                    .None
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .Move(name, to) => {
+            let page = ui.page()
+            match page.usable(name, [Role.Move]) {
+                .Ok(i) => {
+                    let (from, rows) = (page.controls[i].value, page.controls[i].tab)
+                    if to >= rows {
+                        .Some("there are $rows rows, so none can go to $to")
+                    } else {
+                        if to.to_f64() != from { ui.event(page.controls[i].id, "", 0.0, update, [from, to.to_f64()]) }
+                        .None
+                    }
+                }
+                .Err(why) => .Some(why)
+            }
+        }
+        .DoubleClick(name) => ui.touch(name, .DoubleClick, 0.0, update)
+        .Hold(name) => ui.touch(name, .Hold, 0.0, update)
+        .Hover(name, over) => ui.touch(name, .Hover, if over { 1.0 } else { 0.0 }, update)
+        .DragBy(name, dx, dy) => {
+            let first = ui.page()
+            match first.usable(name, [Role.Drag]) {
+                .Ok(i) => {
+                    ui.event(first.controls[i].id, "", 0.0, update, [0.0, 0.0, dx, dy])
+                    // The app has redrawn, and the view may go by another name now.
+                    let page = ui.page()
+                    if page.usable(name, [Role.Drag]) is .Ok(j) {
+                        ui.event(page.controls[j].id, "", 1.0, update, [0.0, 0.0, dx, dy])
+                    }
+                    .None
+                }
+                .Err(why) => .Some(why)
             }
         }
         .Wait(ms) => ui.pass(ms, update)
@@ -379,6 +481,76 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
     }
     if failed.is_some() { return failed }
     ui.settle_jobs(update)
+}
+
+/// One event for the view `name` can be `role`.
+fn Ui.touch<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    name: str,
+    role: Role,
+    value: f64,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let page = ui.page()
+    match page.usable(name, [role]) {
+        .Ok(i) => {
+            ui.event(page.controls[i].id, "", value, update)
+            .None
+        }
+        .Err(why) => .Some(why)
+    }
+}
+
+/// Gives the field `name` the keyboard, and takes it from any other, as the renderer reports it.
+fn Ui.focus<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    name: str,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) -> Option<str> {
+    let page = ui.page()
+    let i = match page.usable(name, [Role.Field]) {
+        .Ok(i) => i
+        .Err(why) => return .Some(why)
+    }
+    let field = page.controls[i].id.to_f64()
+    let others: Vec<u64> = []
+    let gained: Option<u64> = .None
+    for c in 0..page.controls.len() {
+        if page.controls[c].role != .Focus { continue }
+        if page.controls[c].value == field {
+            if !page.controls[c].on { gained = .Some(page.controls[c].id) }
+        } else if page.controls[c].on {
+            others.push(c)
+        }
+    }
+    if gained is .Some(id) { ui.event(id, "", 1.0, update) }
+    // The app has redrawn, so each is looked up again by what it was called.
+    for c in others {
+        let now = ui.page()
+        for f in now.controls {
+            if f.role == .Focus && f.names == page.controls[c].names {
+                ui.event(f.id, "", 0.0, update)
+                break
+            }
+        }
+    }
+    .None
+}
+
+/// Says a dialog was closed, if the app still shows it after one of its buttons.
+fn Ui.close_dialog<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
+    mut ui: Ui<S, M>,
+    dialog: str,
+    update: |mut S, move M, mut swiftui.Cmds<M>| -> (),
+) {
+    let page = ui.page()
+    let .Some(id) = page.modal else { return }
+    for c in page.controls {
+        if c.dialog == dialog {
+            ui.event(id, "", 0.0, update)
+            return
+        }
+    }
 }
 
 fn Ui.nudge<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(
@@ -484,6 +656,65 @@ pub fn Ui.decrease<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + st
 /// Leaves a sidebar's page, as on an iPhone.
 pub fn Ui.back<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
     ui.go(.Back)
+}
+
+/// Return, in a field.
+pub fn Ui.submit<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Submit(name.clone()))
+}
+
+/// Moves the keyboard to a field. [[Ui.type]] does this by itself.
+pub fn Ui.focus_on<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Focus(name.clone()))
+}
+
+/// Closes the sheet, popover or dialog that is up, without using its buttons.
+pub fn Ui.dismiss<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
+    ui.go(.Dismiss)
+}
+
+/// Swipes away the row that says `name`.
+pub fn Ui.delete<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Delete(name.clone()))
+}
+
+/// Selects the row that says `name`.
+pub fn Ui.select<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Select(name.clone()))
+}
+
+/// Drags the row that says `name` to position `to`.
+pub fn Ui.move_row<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, to: u64) needs { std.test.Asserts } {
+    ui.go(.Move(name.clone(), to))
+}
+
+/// Pulls the list down.
+pub fn Ui.refresh<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
+    ui.go(.Refresh)
+}
+
+pub fn Ui.double_click<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.DoubleClick(name.clone()))
+}
+
+/// A long press.
+pub fn Ui.hold<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
+    ui.go(.Hold(name.clone()))
+}
+
+/// Drags a view that has `.OnDrag`, which gets one step on the way and one at the end.
+pub fn Ui.drag_by<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, dx: f64, dy: f64) needs { std.test.Asserts } {
+    ui.go(.DragBy(name.clone(), dx, dy))
+}
+
+/// Brings the pointer over a view, or takes it away.
+pub fn Ui.hover<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str, over: bool = true) needs { std.test.Asserts } {
+    ui.go(.Hover(name.clone(), over))
+}
+
+/// The system turns Dark Mode on or off.
+pub fn Ui.dark<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, on: bool) needs { std.test.Asserts } {
+    ui.go(.Dark(on))
 }
 
 /// Lets `ms` milliseconds pass. Timers go off in the order they come due.

@@ -1,0 +1,195 @@
+/// What a view does beyond being looked at. Attach with `.With(view, [..])`.
+namespace swiftui
+
+/// Each one is there on every draw, so add and remove nothing: pass `.None`, `false` or an empty list
+/// for "not now". Swift then keeps the view's focus and scroll position.
+pub enum Extra<M> {
+    /// A sheet showing the view while there is one, and the message for the user closing it.
+    Sheet(Option<View<M>>, M)
+    /// The same as a popover, pointing at this view. An iPhone shows it as one too.
+    Popover(Option<View<M>>, M)
+    /// A question in the middle of the screen, while there is one.
+    Alert(Option<Dialog<M>>)
+    /// A question with choices, from the bottom of an iPhone's screen.
+    Confirm(Option<Dialog<M>>)
+    /// The title of a window or page.
+    Title(str)
+    /// Buttons and menus in the bar at the top. One styled `.Cancel` leads, one styled `.Prominent`
+    /// is the sheet's main button.
+    Toolbar(Vec<View<M>>)
+    /// A menu on right-click or long press.
+    ContextMenu(Vec<View<M>>)
+    /// A menu in the Mac's menu bar, with its title. Only read on the view that `view` returns.
+    Commands(str, Vec<View<M>>)
+    /// On a list: the user swiped a row away or pressed Delete. The message gets the row's key.
+    OnDelete(fn(u64) -> M)
+    /// On a list: the user dragged the row at one position to another. To apply it:
+    /// `let row = rows.remove(from)?` then `rows.insert(to, row)?`.
+    OnMove(fn(u64, u64) -> M)
+    /// On a row of a list: buttons behind it, swiped into view. A full swipe presses the first.
+    Swipe(Vec<View<M>>)
+    /// On a list: pull to refresh, on the iPhone. The spinner stays while the flag is true.
+    OnRefresh(bool, M)
+    /// A search field: its text, and the message for new text. On an iPhone it needs a title bar, so
+    /// use it in a `Stack`, or on the view that `view` returns.
+    Search(str, fn(move str) -> M)
+    /// On a list: the key of the selected row, and the message for a new one.
+    Selection(Option<u64>, fn(move Option<u64>) -> M)
+    /// On a list: what to show while it has no rows, such as an `.Empty`.
+    WhenEmpty(Vec<View<M>>)
+    OnTap(M)
+    OnDoubleTap(M)
+    OnLongPress(M)
+    /// The pointer or finger moving while held down. See [[Drag]].
+    OnDrag(fn(move Drag) -> M)
+    /// The pointer coming over the view (true) or leaving it, on the Mac.
+    OnHover(fn(bool) -> M)
+    /// Return pressed in this field, or in any field inside this view.
+    OnSubmit(M)
+    /// Whether this field has the keyboard, and the message for the user moving it.
+    Focused(bool, fn(bool) -> M)
+    /// Whether the view is drawn dark: sent when it appears, and whenever the system changes it.
+    OnDarkMode(fn(bool) -> M)
+}
+
+/// An alert or a confirmation. Any button closes it; `closed` is sent if it goes away and the state
+/// still asks for it: Escape on a `.Cancel` button, a tap beside an iPhone's confirmation. Without a
+/// `.Cancel` button the system adds one to a confirmation, and an OK button to an alert with none; on
+/// a Mac that lone OK takes Return, not Escape.
+pub struct Dialog<M> { title: str, message: str = "", buttons: Vec<View<M>> = [], closed: M }
+
+/// `x` and `y` are where the pointer is, from the view's top left as laid out (an `.Offset` doesn't
+/// move that). `dx` and `dy` are how far it has gone since it went down. `ended` is the last one.
+@derive(Copy)
+pub struct Drag { x: f64, y: f64, dx: f64, dy: f64, ended: bool }
+
+/// `.Some(content)` if `shown`, for `.Sheet` and friends.
+pub fn when<T>(shown: bool, move content: T) -> Option<T> { if shown { .Some(content) } else { .None } }
+
+/// The message for `ev` if it is for this extra or a view inside it. Same walk as [[extra_node]].
+fn extra_find<M: std.Storable + std.Clone>(e: Extra<M>, ev: Event, mut next: u64) -> Option<M> {
+    let here = next == ev.id
+    next += 1
+    match e {
+        // An event for a sheet or popover says it was closed, which means nothing once it is gone.
+        .Sheet(content, closed) => presented<M>(content, closed, ev, here, mut next)
+        .Popover(content, closed) => presented<M>(content, closed, ev, here, mut next)
+        .Alert(dialog) => asked<M>(dialog, ev, here, mut next)
+        .Confirm(dialog) => asked<M>(dialog, ev, here, mut next)
+        .Title(_) => .None
+        .Toolbar(items) => first<M>(items, ev, mut next)
+        .ContextMenu(items) => first<M>(items, ev, mut next)
+        .Commands(_, items) => first<M>(items, ev, mut next)
+        .OnDelete(f) => {
+            if here && key(ev.text) is .Some(k) { .Some(f(k)) } else { .None }
+        }
+        .OnMove(f) => {
+            if !here || ev.args.len() != 2 { return .None }
+            let (from, to) = (ev.args[0], ev.args[1])
+            if from >= 0.0 && to >= 0.0 { .Some(f(from.to_u64(), to.to_u64())) } else { .None }
+        }
+        .Swipe(items) => first<M>(items, ev, mut next)
+        .OnRefresh(_, m) => if here { .Some(m.clone()) } else { .None }
+        .Search(_, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
+        .Selection(_, f) => if here { .Some(f(key(ev.text))) } else { .None }
+        .WhenEmpty(views) => first<M>(views, ev, mut next)
+        .OnTap(m) => if here { .Some(m.clone()) } else { .None }
+        .OnDoubleTap(m) => if here { .Some(m.clone()) } else { .None }
+        .OnLongPress(m) => if here { .Some(m.clone()) } else { .None }
+        .OnDrag(f) => {
+            if !here || ev.args.len() != 4 { return .None }
+            let (x, y, dx, dy) = (ev.args[0], ev.args[1], ev.args[2], ev.args[3])
+            let drag = Drag { x, y, dx, dy, ended: ev.value != 0.0 }
+            .Some(f(move drag))
+        }
+        .OnHover(f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
+        .OnSubmit(m) => if here { .Some(m.clone()) } else { .None }
+        .Focused(_, f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
+        .OnDarkMode(f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
+    }
+}
+
+priv fn presented<M: std.Storable + std.Clone>(content: Option<View<M>>, closed: M, ev: Event, here: bool, mut next: u64) -> Option<M> {
+    let .Some(view) = content else { return .None }
+    if here { return .Some(closed.clone()) }
+    find<M>(view, ev, mut next)
+}
+
+priv fn asked<M: std.Storable + std.Clone>(dialog: Option<Dialog<M>>, ev: Event, here: bool, mut next: u64) -> Option<M> {
+    let .Some(d) = dialog else { return .None }
+    if here { return .Some(d.closed.clone()) }
+    first<M>(d.buttons, ev, mut next)
+}
+
+/// A list key as Swift sends it: in text, since a number would lose the large ones.
+priv fn key(text: str) -> Option<u64> {
+    let k = std.num.parse_u64(text) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    .Some(k)
+}
+
+/// The node for an extra. [[message]] visits in the same order.
+fn extra_node<M>(e: Extra<M>, mut next: u64) -> Node {
+    let id = next
+    next += 1
+    match e {
+        .Sheet(content, _) => showing<M>(id, move "sheet", content, mut next)
+        .Popover(content, _) => showing<M>(id, move "popover", content, mut next)
+        .Alert(dialog) => dialog_node<M>(id, move "alert", dialog, mut next)
+        .Confirm(dialog) => dialog_node<M>(id, move "confirm", dialog, mut next)
+        .Title(title) => labelled(id, move "title", title)
+        .Toolbar(items) => parent<M>(id, move "toolbar", items, mut next)
+        .ContextMenu(items) => parent<M>(id, move "contextMenu", items, mut next)
+        .Commands(title, items) => {
+            let n = parent<M>(id, move "commands", items, mut next)
+            n.text = title.clone()
+            n
+        }
+        .OnDelete(_) => node(id, move "onDelete")
+        .OnMove(_) => node(id, move "onMove")
+        .Swipe(items) => parent<M>(id, move "swipe", items, mut next)
+        .OnRefresh(busy, _) => {
+            let n = node(id, move "onRefresh")
+            n.on = .Some(busy)
+            n
+        }
+        .Search(text, _) => labelled(id, move "search", text)
+        .Selection(selected, _) => {
+            let n = node(id, move "selection")
+            if selected is .Some(k) { n.text = "$k" }
+            n
+        }
+        .WhenEmpty(views) => parent<M>(id, move "whenEmpty", views, mut next)
+        .OnTap(_) => node(id, move "onTap")
+        .OnDoubleTap(_) => node(id, move "onDoubleTap")
+        .OnLongPress(_) => node(id, move "onLongPress")
+        .OnDrag(_) => node(id, move "onDrag")
+        .OnHover(_) => node(id, move "onHover")
+        .OnSubmit(_) => node(id, move "onSubmit")
+        .OnDarkMode(_) => node(id, move "onDarkMode")
+        .Focused(focused, _) => {
+            let n = node(id, move "focused")
+            n.on = .Some(focused)
+            n
+        }
+    }
+}
+
+priv fn showing<M>(id: u64, move kind: str, content: Option<View<M>>, mut next: u64) -> Node {
+    let n = node(id, move kind)
+    if content is .Some(view) { n.children.push(to_node<M>(view, mut next)) }
+    n
+}
+
+priv fn dialog_node<M>(id: u64, move kind: str, dialog: Option<Dialog<M>>, mut next: u64) -> Node {
+    let n = node(id, move kind)
+    if dialog is .Some(d) {
+        n.on = .Some(true)
+        n.text = d.title.clone()
+        n.prompt = d.message.clone()
+        for b in d.buttons { n.children.push(to_node<M>(b, mut next)) }
+    }
+    n
+}

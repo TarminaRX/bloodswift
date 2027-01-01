@@ -21,6 +21,8 @@ extension Mod: Decodable {
 extension Node {
     func mod(_ name: String) -> Mod? { mods.last { $0.name == name } }
 
+    var role: ButtonRole? { mod("destructive") != nil ? .destructive : mod("cancel") != nil ? .cancel : nil }
+
     var spacing: CGFloat? { mod("spacing").map { CGFloat($0.args[0]) } }
 
     /// The alignment asked for, else centred.
@@ -43,7 +45,7 @@ extension Mod {
         let n = CGFloat(args.first ?? 0)
         return switch name {
         case "font": AnyView(view.font(font))
-        case "fontSize": AnyView(view.font(.system(size: n)))
+        case "fontSize": AnyView(view.modifier(Scaled(n)))
         case "weight": AnyView(view.fontWeight(weight))
         case "foreground": AnyView(view.foregroundStyle(color))
         case "background": AnyView(view.background(color))
@@ -54,13 +56,66 @@ extension Mod {
         case "fill": AnyView(view.frame(maxWidth: .infinity, alignment: alignment))
         case "corner": AnyView(view.clipShape(RoundedRectangle(cornerRadius: n)))
         case "disabled": AnyView(view.disabled(n != 0))
-        case "label": AnyView(view.accessibilityLabel(text))
+        case "label": text.isEmpty ? AnyView(view.accessibilityHidden(true)) : AnyView(view.accessibilityLabel(text))
         case "prominent": AnyView(view.buttonStyle(.borderedProminent))
         case "segmented": AnyView(view.pickerStyle(.segmented))
-        // "spacing" and "align" are read by the stacks and frames themselves.
+        case "shortcut": shortcut(view)
+        #if os(iOS)
+        case "keyboard": AnyView(view.keyboardType(keyboard).autocorrectionDisabled(text == "email" || text == "url"))
+        case "capitalize": AnyView(view.textInputAutocapitalization(capitalization))
+        #endif
+        // "spacing", "align", the button roles, "offset" and "animated" are read by the views themselves.
         default: view
         }
     }
+
+    /// "cmd+shift+z": modifiers, then one key.
+    @MainActor private func shortcut(_ view: AnyView) -> AnyView {
+        var parts = text.lowercased().split(separator: "+").map(String.init)
+        guard let name = parts.popLast() else { return view }
+        let key: KeyEquivalent
+        switch name {
+        case "return": key = .return
+        case "escape": key = .escape
+        case "delete": key = .delete
+        case "space": key = .space
+        case "tab": key = .tab
+        case "up": key = .upArrow
+        case "down": key = .downArrow
+        case "left": key = .leftArrow
+        case "right": key = .rightArrow
+        default:
+            guard name.count == 1 else { return view }
+            key = KeyEquivalent(Character(name))
+        }
+        var modifiers: EventModifiers = []
+        if parts.contains("cmd") { modifiers.insert(.command) }
+        if parts.contains("shift") { modifiers.insert(.shift) }
+        if parts.contains("opt") { modifiers.insert(.option) }
+        if parts.contains("ctrl") { modifiers.insert(.control) }
+        return AnyView(view.keyboardShortcut(key, modifiers: modifiers))
+    }
+
+    #if os(iOS)
+    private var keyboard: UIKeyboardType {
+        switch text {
+        case "number": .numberPad
+        case "decimal": .decimalPad
+        case "email": .emailAddress
+        case "url": .URL
+        default: .phonePad
+        }
+    }
+
+    private var capitalization: TextInputAutocapitalization {
+        switch text {
+        case "never": .never
+        case "words": .words
+        case "all": .characters
+        default: .sentences
+        }
+    }
+    #endif
 
     private var font: Font {
         switch text {
@@ -96,6 +151,15 @@ extension Mod {
         default: Color(red: args[0] / 255, green: args[1] / 255, blue: args[2] / 255)
         }
     }
+}
+
+/// A size in points that grows with the iPhone's text size setting.
+private struct Scaled: ViewModifier {
+    @ScaledMetric private var size: CGFloat
+
+    init(_ size: CGFloat) { _size = ScaledMetric(wrappedValue: size) }
+
+    func body(content: Content) -> some View { content.font(.system(size: size)) }
 }
 
 /// An image file. Equatable, so the file is read again only when the path changes.

@@ -32,37 +32,58 @@ fn frame(mut sent: Option<Node>, move next: Node, count: u64, rev: u64, full: bo
 priv fn diff(mut old: Node, mut new: Node, i: u64, mut out: std.bytes.Bytes) -> bool {
     let same = same_fields(mut old, mut new)
     // Most nodes are leaves that haven't changed, so they cost no more than the comparison.
-    if same && old.children.is_empty() && new.children.is_empty() { return false }
+    if same && old.children.is_empty() && new.children.is_empty() && old.extras.is_empty() && new.extras.is_empty() {
+        return false
+    }
     let mark = out.len()
     out.push_str("{\"i\":")
     out.push_u64(i)
     let changed = !same
     if !same {
         let kids = std.mem.take(mut new.children)
+        let extras = std.mem.take(mut new.extras)
         out.push_str(",\"set\":")
         out.push_str(std.json.encode<Node>(new))
         new.children = kids
+        new.extras = extras
     }
-    let moved = matches(old.children, mut new.children)
+    if diff_list(mut old.children, mut new.children, mut out) { changed = true }
+    // What `.With` added is a second list, patched the same way.
+    let more = out.len()
+    out.push_str(",\"more\":[{\"i\":0")
+    if diff_list(mut old.extras, mut new.extras, mut out) {
+        out.push_str("}]")
+        changed = true
+    } else {
+        out.truncate(more)
+    }
+    if changed { out.push_byte('}') } else { out.truncate(mark) }
+    changed
+}
+
+/// The part of a patch that turns the nodes `old` into `new`: which to keep, and what changed in them.
+priv fn diff_list(mut old: Vec<Node>, mut new: Vec<Node>, mut out: std.bytes.Bytes) -> bool {
+    let changed = false
+    let moved = matches(old, mut new)
     if moved is .Some(from) {
         out.push_str(",\"was\":")
-        out.push_u64(old.children.len())
+        out.push_u64(old.len())
         out.push_str(",\"kids\":[")
-        pieces(from, mut new.children, mut out)
+        pieces(from, mut new, mut out)
         out.push_byte(']')
         changed = true
     }
     let subs = out.len()
     out.push_str(",\"sub\":[")
     let first = out.len()
-    for j in 0..new.children.len() {
+    for j in 0..new.len() {
         let f = j
         if moved is .Some(from) {
             if from[j] is .Some(at) { f = at } else { continue }
         }
         let before = out.len()
         if before > first { out.push_byte(',') }
-        if !diff(mut old.children[f], mut new.children[j], j, mut out) { out.truncate(before) }
+        if !diff(mut old[f], mut new[j], j, mut out) { out.truncate(before) }
     }
     if out.len() == first {
         out.truncate(subs)
@@ -70,20 +91,23 @@ priv fn diff(mut old: Node, mut new: Node, i: u64, mut out: std.bytes.Bytes) -> 
         out.push_byte(']')
         changed = true
     }
-    if changed { out.push_byte('}') } else { out.truncate(mark) }
     changed
 }
 
-/// Whether two nodes differ in nothing but their children and their place in the walk.
+/// Whether two nodes differ in nothing but what is under them and their place in the walk.
 priv fn same_fields(mut a: Node, mut b: Node) -> bool {
     let left = std.mem.take(mut a.children)
     let right = std.mem.take(mut b.children)
+    let added = std.mem.take(mut a.extras)
+    let adding = std.mem.take(mut b.extras)
     let id = a.id
     a.id = b.id
     let same = a == b
     a.id = id
     a.children = left
     b.children = right
+    a.extras = added
+    b.extras = adding
     same
 }
 
@@ -174,6 +198,7 @@ priv fn rekey(mut kids: Vec<Node>) {
 priv fn unique(mut n: Node) {
     if keyed(n.children) { rekey(mut n.children) }
     for i in 0..n.children.len() { unique(mut n.children[i]) }
+    for i in 0..n.extras.len() { unique(mut n.extras[i]) }
 }
 
 /// The new children in order: runs of old ones to keep, and new ones in full.

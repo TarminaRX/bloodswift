@@ -5,6 +5,19 @@ impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg>
 
 priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.open(start(), update) }
 
+priv fn titles(s: State) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in s.entries { out.push(e.title.clone()) }
+    out
+}
+
+priv fn keys_differ(entries: Vec<Entry>) -> bool {
+    for i in 0..entries.len() {
+        for j in 0..i { if entries[i].key == entries[j].key { return false } }
+    }
+    true
+}
+
 test "text fields show what Blood holds" {
     let ui = app()
     assert ui.sees("Type your name") && ui.sees("2 lines")
@@ -32,18 +45,157 @@ test "choices and buttons" {
     assert ui.sees("Clicks: 0") && !ui.enabled("Reset")
 }
 
-test "the sidebar's pages, and a list that reorders" {
+test "the sidebar's pages, and a list that is reordered and deleted from" {
     let ui = app()
     ui.click("Styles")
     assert ui.sees("Large title") && !ui.has("Name")
-    ui.click("Layout")
+    ui.back()
+    ui.click("Lists")
     ui.click("Add")
     ui.click("Reverse")
     ui.click("Delete Bread")
     ui.click("Item 4 > Delete Item 4")
-    assert ui.state.entries.len() == 2 && ui.state.entries[0].title == "Coffee" && ui.state.entries[1].title == "Apples"
+    assert titles(ui.state) == ["Coffee", "Apples"]
+    ui.move_row("Apples", 0)
+    assert titles(ui.state) == ["Apples", "Coffee"]
+    ui.select("Coffee")
+    assert ui.sees("Chosen: 3")
+    // Swiping the chosen row away leaves nothing chosen.
+    ui.delete("Coffee")
+    assert ui.sees("None chosen") && titles(ui.state) == ["Apples"]
+    // The button behind the row, and the one in its menu, go by the same name.
+    ui.click("Apples > Delete #1")
+    assert ui.sees("No items")
+    ui.refresh()
+    ui.advance(900)
+    assert titles(ui.state) == ["Fetched 5"]
+    ui.click("Fetched 5 > Delete #2")
+    assert ui.sees("No items")
     ui.click("Controls")
     assert ui.sees("Type your name")
+}
+
+test "a search hides rows, and a move then changes nothing" {
+    let ui = app()
+    ui.click("Lists")
+    ui.type("Search", "zzz")
+    assert ui.sees("No items") && ui.sees("Press + to make one.")
+    ui.type("Search", "e")
+    assert ui.has("Apples > Delete Apples")
+    ui.move_row("Bread", 0)
+    assert titles(ui.state) == ["Apples", "Bread", "Coffee"]
+}
+
+test "closing a sheet with something typed asks first" {
+    let ui = app()
+    ui.click("Presentation")
+    ui.click("Sheet")
+    assert !ui.enabled("Alert") && !ui.enabled("Save")
+    ui.dismiss()
+    assert !ui.state.sheet
+
+    ui.click("Sheet")
+    ui.type("Title", "Milk")
+    ui.dismiss()
+    assert ui.sees("Discard this item?") && ui.state.sheet && !ui.enabled("Save")
+    ui.click("Keep editing")
+    ui.click("Cancel")
+    ui.click("Discard")
+    assert !ui.state.sheet && ui.enabled("Alert")
+
+    ui.click("Sheet")
+    ui.type("Title", "Eggs")
+    ui.submit("Title")
+    assert !ui.state.sheet && ui.sees("4 items, sound true")
+}
+
+test "popovers, alerts and confirmations close by their buttons or without them" {
+    let ui = app()
+    ui.click("Presentation")
+    ui.click("Popover")
+    ui.toggle("Sound")
+    ui.dismiss()
+    assert !ui.state.popover && !ui.state.sound
+    ui.click("Alert")
+    ui.click("OK")
+    assert !ui.state.alert
+    ui.click("Confirm")
+    ui.click("Cancel")
+    assert !ui.state.confirm && ui.state.entries.len() == 3
+    ui.click("Confirm")
+    ui.click("Delete all")
+    assert !ui.state.confirm && ui.state.entries.is_empty()
+}
+
+test "going back leaves a pushed page, then the sidebar's" {
+    let ui = app()
+    ui.click("Navigation")
+    ui.click("Open the next page")
+    ui.click("Deeper")
+    ui.click("Deeper")
+    assert ui.sees("Page 3") && !ui.has("Push a page")
+    ui.back()
+    assert ui.state.path.len() == 2
+    ui.click("Back to the start")
+    assert ui.state.path.is_empty() && ui.sees("0 open")
+    ui.click("Push a page")
+    ui.back()
+    ui.back()
+    assert ui.state.tab.is_none()
+}
+
+test "tabs, menus and the menu bar" {
+    let ui = app()
+    ui.click("Tabs")
+    ui.click("Settings")
+    ui.toggle("Sound #1")
+    assert !ui.state.sound
+    ui.click("Menus")
+    // The icon menu beside it has the same item.
+    ui.click("Add item #1")
+    ui.click("More > Delete all")
+    assert ui.state.entries.is_empty()
+    ui.click("Count a click")
+    ui.click("Count a click (⌘K)")
+    assert ui.state.clicks == 2
+    ui.click("Add Item")
+    ui.click("Go To > Lists")
+    assert ui.sees("Item 5")
+}
+
+test "gestures and Dark Mode" {
+    let ui = app()
+    ui.dark(true)
+    ui.click("Styles")
+    assert ui.sees("Drawn in Dark Mode")
+    ui.click("Gestures")
+    ui.click("Tap, double tap or hold")
+    ui.expect("Tapped")
+    ui.double_click("Tap, double tap or hold")
+    ui.expect("Double tapped")
+    ui.hold("Tap, double tap or hold")
+    ui.expect("Held")
+    ui.hover("Move over me")
+    ui.expect("Pointer inside")
+    ui.hover("Pointer inside", false)
+    ui.expect("Move over me")
+    ui.drag_by("Drag me", 12.0, 6.0)
+    ui.drag_by("Drag me", 3.0, 4.0)
+    ui.expect("Moved 15, 10")
+}
+
+test "Return moves to the next field, and the keyboard is only ever in one" {
+    let ui = app()
+    ui.click("Text input")
+    ui.type("Email", "a@b.c")
+    assert ui.state.focus == 1
+    ui.submit("Email")
+    assert ui.state.focus == 2
+    ui.type("Phone", "555")
+    ui.focus_on("Email")
+    assert ui.state.focus == 1
+    ui.submit("Phone")
+    ui.expect("Sent a@b.c and 555")
 }
 
 test "random users find every control in order" {
@@ -52,12 +204,37 @@ test "random users find every control in order" {
             ui.state.count >= 0.0 && ui.state.count <= 5.0 && ui.state.level >= 0.0 && ui.state.level <= 1.0
         }),
         swiftui.testing.rule("the choices stay ones that exist", { ui => ui.state.flavour < 3 && ui.state.size < 3 }),
-        swiftui.testing.rule("each entry keeps its own key", { ui =>
+        swiftui.testing.rule("each entry keeps its own key", { ui => keys_differ(ui.state.entries) }),
+    ], .{ runs: 100 })
+}
+
+/// What should hold however the sheets, pages, lists and fields are used.
+priv fn rules() -> Vec<swiftui.testing.Rule<State, Msg>> {
+    [
+        swiftui.testing.rule("each entry keeps its own key", { ui => keys_differ(ui.state.entries) }),
+        swiftui.testing.rule("the question about discarding only comes over its sheet", { ui =>
+            !ui.state.discard || ui.state.sheet
+        }),
+        swiftui.testing.rule("the chosen row is still there", { ui =>
+            if ui.state.selected is .Some(k) {
+                let there = false
+                for i in 0..ui.state.entries.len() { if ui.state.entries[i].key == k { there = true } }
+                there
+            } else { true }
+        }),
+        swiftui.testing.rule("the keyboard is in one field at most", { ui => ui.state.focus < 3 }),
+        swiftui.testing.rule("pages are numbered from the start", { ui =>
             let good = true
-            for i in 0..ui.state.entries.len() {
-                for j in 0..i { if ui.state.entries[i].key == ui.state.entries[j].key { good = false } }
-            }
+            for i in 0..ui.state.path.len() { if ui.state.path[i] != i + 1 { good = false } }
             good
         }),
-    ], .{ runs: 100 })
+    ]
+}
+
+test "random users of the sheets, pages and lists" {
+    for tab in [3u64, 4, 5, 6, 8, 9] {
+        let ui = app()
+        ui.state.tab = .Some(tab)
+        ui.fuzz(rules(), .{ runs: 30, steps: 40 })
+    }
 }

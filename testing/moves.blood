@@ -14,9 +14,7 @@ fn Dice.below(mut d: Dice, n: u64) -> u64 {
 /// `words` and choices, and a slider's two ends.
 fn Page.moves(page: Page, words: Vec<str>, mut dice: Dice, some: bool) -> Vec<Action> {
     let out: Vec<Action> = []
-    let open = false
     for i in 0..page.controls.len() {
-        if page.controls[i].role == .Tab && page.controls[i].on { open = true }
         if page.controls[i].disabled { continue }
         match page.controls[i].role {
             .Press => out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab])))
@@ -69,10 +67,57 @@ fn Page.moves(page: Page, words: Vec<str>, mut dice: Dice, some: bool) -> Vec<Ac
                     for choice in others { out.push(.Pick(name.clone(), choice.clone())) }
                 }
             }
+            .Submit => out.push(.Submit(page.address(i, [Role.Submit])))
+            .Focus => {
+                if !page.controls[i].on { out.push(.Focus(page.address(i, [Role.Focus]))) }
+            }
+            .DoubleClick => out.push(.DoubleClick(page.address(i, [Role.DoubleClick])))
+            .Hold => out.push(.Hold(page.address(i, [Role.Hold])))
+            .Drag => {
+                let name = page.address(i, [Role.Drag])
+                if some {
+                    out.push(.DragBy(name, dice.below(101).to_f64() - 50.0, dice.below(101).to_f64() - 50.0))
+                } else {
+                    out.push(.DragBy(name, 10.0, 10.0))
+                }
+            }
+            .Hover => {
+                let name = page.address(i, [Role.Hover])
+                if some {
+                    out.push(.Hover(name, dice.below(2) == 0))
+                } else {
+                    out.push(.Hover(name.clone(), true))
+                    out.push(.Hover(name, false))
+                }
+            }
+            .Delete => out.push(.Delete(page.address(i, [Role.Delete])))
+            .Select => {
+                if !page.controls[i].on { out.push(.Select(page.address(i, [Role.Select]))) }
+            }
+            .Move => {
+                let (at, rows) = (page.controls[i].value.to_u64(), page.controls[i].tab)
+                if rows < 2 { continue }
+                let name = page.address(i, [Role.Move])
+                if some {
+                    out.push(.Move(name, (at + 1 + dice.below(rows - 1)) % rows))
+                } else {
+                    for to in 0..rows { if to != at { out.push(.Move(name.clone(), to)) } }
+                }
+            }
             .Progress | .Image => ()
         }
     }
-    if open { out.push(.Back) }
+    if page.back.is_some() { out.push(.Back) }
+    if page.modal.is_some() { out.push(.Dismiss) }
+    if page.refresh.is_some() { out.push(.Refresh) }
+    if page.dark.is_some() {
+        if some {
+            out.push(.Dark(dice.below(2) == 0))
+        } else {
+            out.push(.Dark(true))
+            out.push(.Dark(false))
+        }
+    }
     out
 }
 
@@ -137,6 +182,18 @@ fn Ui.tell<S, M>(ui: Ui<S, M>, a: Action) -> str {
         .Increase(name) => "press + on \"$name\""
         .Decrease(name) => "press - on \"$name\""
         .Back => "go back"
+        .Submit(name) => "press Return in \"$name\""
+        .Focus(name) => "click into \"$name\""
+        .Dismiss => "dismiss the sheet or dialog"
+        .Delete(name) => "swipe away \"$name\""
+        .Select(name) => "select \"$name\""
+        .Move(name, to) => "drag \"$name\" to position $to"
+        .Refresh => "pull to refresh"
+        .DoubleClick(name) => "double-click \"$name\""
+        .Hold(name) => "hold \"$name\""
+        .DragBy(name, dx, dy) => "drag \"$name\" by ${number(dx)}, ${number(dy)}"
+        .Hover(name, over) => "${if over { "move over" } else { "move off" }} \"$name\""
+        .Dark(on) => "turn Dark Mode ${if on { "on" } else { "off" }}"
         .Wait(ms) => "wait $ms ms"
         .Fire(n) => {
             let timers = ui.timers()
@@ -181,6 +238,18 @@ fn code(a: Action) -> str {
         .Increase(name) => ".Increase(${literal(name)})"
         .Decrease(name) => ".Decrease(${literal(name)})"
         .Back => ".Back"
+        .Submit(name) => ".Submit(${literal(name)})"
+        .Focus(name) => ".Focus(${literal(name)})"
+        .Dismiss => ".Dismiss"
+        .Delete(name) => ".Delete(${literal(name)})"
+        .Select(name) => ".Select(${literal(name)})"
+        .Move(name, to) => ".Move(${literal(name)}, $to)"
+        .Refresh => ".Refresh"
+        .DoubleClick(name) => ".DoubleClick(${literal(name)})"
+        .Hold(name) => ".Hold(${literal(name)})"
+        .DragBy(name, dx, dy) => ".DragBy(${literal(name)}, ${dx}, ${dy})"
+        .Hover(name, over) => ".Hover(${literal(name)}, $over)"
+        .Dark(on) => ".Dark($on)"
         .Wait(ms) => ".Wait($ms)"
         .Fire(n) => ".Fire($n)"
         .Finish(n) => ".Finish($n)"

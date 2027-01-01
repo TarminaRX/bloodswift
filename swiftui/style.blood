@@ -23,13 +23,33 @@ pub enum Style {
     /// Where the children of a row or column sit, and the content of a sized frame.
     Align(Align)
     Disabled(bool)
-    /// What VoiceOver reads.
+    /// What VoiceOver reads. An empty one hides a view that is only decoration.
     Label(str)
     /// Draws a button filled with the accent colour.
     Prominent
     /// Draws a picker as a segmented control.
     Segmented
+    /// A button that deletes something: red, in menus, dialogs and swipe actions.
+    Destructive
+    /// A button that backs out. In a toolbar it takes the leading side, and in a dialog Escape presses it.
+    Cancel
+    /// Keys that press a button: "cmd+n", "cmd+shift+z", "return" or "escape".
+    Shortcut(str)
+    /// Draws the view this far from its place, without moving its neighbours.
+    Offset(f64, f64)
+    /// Changes to this view, and to what is in it, animate.
+    Animated
+    /// The keys an iPhone shows for a field.
+    Keyboard(Keyboard)
+    /// What an iPhone capitalises as you type.
+    Capitalize(Capitalization)
 }
+
+@derive(Copy)
+pub enum Keyboard { Number, Decimal, Email, Url, Phone }
+
+@derive(Copy)
+pub enum Capitalization { Never, Words, Sentences, All }
 
 @derive(Copy)
 pub enum Font { LargeTitle, Title, Title2, Headline, Body, Callout, Caption }
@@ -128,5 +148,23 @@ priv fn modifier(s: Style) -> Mod {
         .Label(text) => named(move "label", move text.clone())
         .Prominent => named(move "prominent", move "")
         .Segmented => named(move "segmented", move "")
+        .Destructive => named(move "destructive", move "")
+        .Cancel => named(move "cancel", move "")
+        .Shortcut(keys) => named(move "shortcut", move keys.clone())
+        .Offset(x, y) => Mod { name: "offset", text: "", args: [finite(x), finite(y)] }
+        .Animated => named(move "animated", move "")
+        .Keyboard(k) => named(move "keyboard", match k {
+            .Number => "number"
+            .Decimal => "decimal"
+            .Email => "email"
+            .Url => "url"
+            .Phone => "phone"
+        })
+        .Capitalize(c) => named(move "capitalize", match c {
+            .Never => "never"
+            .Words => "words"
+            .Sentences => "sentences"
+            .All => "all"
+        })
     }
 }

@@ -13,8 +13,31 @@ pub enum Action {
     Drag(str, f64)
     Increase(str)
     Decrease(str)
-    /// Leaves a sidebar's page, as on a narrow screen.
+    /// The system's back: off the top page of a stack, or else off a sidebar's page, as on a narrow screen.
     Back
+    /// Return, in a field.
+    Submit(str)
+    /// The keyboard moves to a field.
+    Focus(str)
+    /// Escape, a click outside or a swipe down, on the sheet, popover or dialog that is up.
+    Dismiss
+    /// Swipes a row away, or selects it and presses Delete.
+    Delete(str)
+    /// Selects a row.
+    Select(str)
+    /// Drags a row to this position.
+    Move(str, u64)
+    /// Pulls a list down.
+    Refresh
+    DoubleClick(str)
+    /// A long press.
+    Hold(str)
+    /// Drags a view this far across and down.
+    DragBy(str, f64, f64)
+    /// The pointer comes over a view, or leaves it.
+    Hover(str, bool)
+    /// The system turns Dark Mode on or off.
+    Dark(bool)
     /// Lets this many milliseconds pass.
     Wait(u64)
     /// The waiting timer at this place goes off, whatever the clock says.

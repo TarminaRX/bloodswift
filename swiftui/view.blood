@@ -24,12 +24,20 @@ pub enum View<M> {
     Picker(str, Vec<str>, u64, fn(u64) -> M)
     /// How far along, from 0 to 1, or a spinner for `.None`.
     Progress(Option<f64>)
+    /// What to show where there is nothing yet: an SF Symbol, a title and a line about it.
+    Empty(str, str, str)
+    /// A button that opens a pull-down menu of buttons, toggles, pickers, dividers and more menus.
+    Menu(str, Vec<View<M>>)
+    /// A menu behind an SF Symbol, and what VoiceOver calls it.
+    IconMenu(str, str, Vec<View<M>>)
     /// Pushes its neighbours apart.
     Spacer
     Divider
     Row(Vec<View<M>>)
     Column(Vec<View<M>>)
     /// A scrolling column of children with stable keys, so SwiftUI can tell a moved row from a new one.
+    /// Only the rows in sight are made. With `.OnDelete`, `.OnMove`, `.Selection`, `.OnRefresh` or a
+    /// row's `.Swipe` it becomes a native list, which is dearer past a few thousand rows.
     List(Vec<Item<M>>)
     Scroll(View<M>)
     /// Grouped settings-style rows, usually of sections. It scrolls by itself.
@@ -39,13 +47,20 @@ pub enum View<M> {
     /// A sidebar and a detail view: tabs, the selected one, the message for a new selection, and the
     /// view for it. A narrow screen shows the sidebar alone while nothing is selected.
     Split(Vec<Tab>, Option<u64>, fn(move Option<u64>) -> M, View<M>)
+    /// Pages that cover one another, with the system's back button and swipe: the first page, the ones
+    /// pushed on it, and the message for how many of those are left after the user goes back.
+    Stack(View<M>, Vec<View<M>>, fn(u64) -> M)
+    /// A tab bar: tabs, the selected one, the message for a new selection, and the view for it.
+    Tabs(Vec<Tab>, u64, fn(u64) -> M, View<M>)
+    /// A view that does more than be looked at: sheets, toolbars, gestures and so on. See [[Extra]].
+    With(View<M>, Vec<Extra<M>>)
     /// A view with styles. See [[Style]].
     Styled(View<M>, Vec<Style>)
 }
 
 pub struct Item<M> { key: u64, view: View<M> }
 
-/// A sidebar row. An empty `icon` shows the title alone.
+/// A sidebar row or tab. An empty `icon` shows the title alone.
 pub struct Tab { title: str, icon: str = "" }
 
 /// The values a slider or stepper can take. A `step` of 0 is smooth for a slider and 1 for a stepper.
@@ -53,17 +68,31 @@ pub struct Tab { title: str, icon: str = "" }
 pub struct Range { min: f64, max: f64, step: f64 = 0.0 }
 
 /// The message node `ev.id` sends, found by the same walk as [[to_node]]. Call with `next` at 0.
-/// Consumes the view, so the message moves out without a copy.
-pub fn message<M>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
+pub fn message<M: std.Storable + std.Clone>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
+    find<M>(v, ev, mut next)
+}
+
+/// [[message]] only reads the tree and clones the one message: moved out of the tree it would count as
+/// borrowed from it, and the checker takes minutes over that.
+fn find<M: std.Storable + std.Clone>(v: View<M>, ev: Event, mut next: u64) -> Option<M> {
+    // Styles and extras are not nodes of their own.
+    if v is .Styled(inner, _) { return find<M>(inner, ev, mut next) }
+    if v is .With(inner, extras) {
+        let found = find<M>(inner, ev, mut next)
+        for e in extras {
+            if found.is_none() { found = extra_find<M>(e, ev, mut next) }
+        }
+        return found
+    }
     let here = next == ev.id
-    if !(v is .Styled(_, _)) { next += 1 }
-    match move v {
+    next += 1
+    match v {
         .Text(_) => .None
         .Symbol(_) => .None
         .Image(_) => .None
-        .Button(_, m) => if here { .Some(m) } else { .None }
-        .IconButton(_, _, m) => if here { .Some(m) } else { .None }
-        .Toggle(_, _, m) => if here { .Some(m) } else { .None }
+        .Button(_, m) => if here { .Some(m.clone()) } else { .None }
+        .IconButton(_, _, m) => if here { .Some(m.clone()) } else { .None }
+        .Toggle(_, _, m) => if here { .Some(m.clone()) } else { .None }
         .Field(_, _, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
         .SecureField(_, _, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
         .TextEditor(_, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
@@ -73,28 +102,41 @@ pub fn message<M>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
             if here && index(ev.value, options.len()) is .Some(i) { .Some(f(i)) } else { .None }
         }
         .Progress(_) => .None
+        .Empty(_, _, _) => .None
+        .Menu(_, items) => first<M>(items, ev, mut next)
+        .IconMenu(_, _, items) => first<M>(items, ev, mut next)
         .Spacer => .None
         .Divider => .None
-        .Row(kids) => first<M>(move kids, ev, mut next)
-        .Column(kids) => first<M>(move kids, ev, mut next)
+        .Row(kids) => first<M>(kids, ev, mut next)
+        .Column(kids) => first<M>(kids, ev, mut next)
         .List(items) => {
-            let kids: Vec<View<M>> = []
-            for item in move items {
-                let Item { key: _, view } = item
-                kids.push(move view)
+            let found: Option<M> = .None
+            for item in items {
+                if found.is_none() { found = find<M>(item.view, ev, mut next) }
             }
-            first<M>(move kids, ev, mut next)
+            found
         }
-        .Scroll(inner) => message<M>(move inner, ev, mut next)
-        .Form(kids) => first<M>(move kids, ev, mut next)
-        .Section(_, kids) => first<M>(move kids, ev, mut next)
+        .Scroll(inner) => find<M>(inner, ev, mut next)
+        .Form(kids) => first<M>(kids, ev, mut next)
+        .Section(_, kids) => first<M>(kids, ev, mut next)
         // A negative value means the selection was cleared.
         .Split(tabs, _, f, detail) => {
-            if !here { return message<M>(move detail, ev, mut next) }
+            if !here { return find<M>(detail, ev, mut next) }
             if ev.value < 0.0 { return .Some(f(move Option<u64>.None)) }
             if index(ev.value, tabs.len()) is .Some(i) { .Some(f(move Option<u64>.Some(i))) } else { .None }
         }
-        .Styled(inner, _) => message<M>(move inner, ev, mut next)
+        .Stack(root, pages, f) => {
+            if here { return if index(ev.value, pages.len()) is .Some(depth) { .Some(f(depth)) } else { .None } }
+            let found = find<M>(root, ev, mut next)
+            if found.is_none() { found = first<M>(pages, ev, mut next) }
+            found
+        }
+        .Tabs(tabs, _, f, page) => {
+            if !here { return find<M>(page, ev, mut next) }
+            if index(ev.value, tabs.len()) is .Some(i) { .Some(f(i)) } else { .None }
+        }
+        .With(_, _) => .None
+        .Styled(_, _) => .None
     }
 }
 
@@ -103,10 +145,10 @@ priv fn index(value: f64, len: u64) -> Option<u64> {
     if value >= 0.0 && value < len.to_f64() { .Some(value.to_u64()) } else { .None }
 }
 
-priv fn first<M>(move kids: Vec<View<M>>, ev: Event, mut next: u64) -> Option<M> {
+fn first<M: std.Storable + std.Clone>(kids: Vec<View<M>>, ev: Event, mut next: u64) -> Option<M> {
     let found: Option<M> = .None
-    for k in move kids {
-        if found.is_none() { found = message<M>(move k, ev, mut next) }
+    for k in kids {
+        if found.is_none() { found = find<M>(k, ev, mut next) }
     }
     found
 }

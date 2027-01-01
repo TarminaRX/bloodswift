@@ -1,10 +1,11 @@
-/// Every view and style, each showing the state Blood holds for it.
+/// Every view, style and extra, each showing the state Blood holds for it.
 namespace gallery
 
 pub struct Entry { key: u64, title: str }
 
 pub struct State {
     tab: Option<u64>
+    // Controls and layout
     name: str
     password: str
     notes: str
@@ -15,8 +16,37 @@ pub struct State {
     level: f64
     clicks: u64
     picture: str
+    // Lists
     entries: Vec<Entry>
     next_key: u64
+    query: str
+    selected: Option<u64>
+    loading: bool
+    // Presentation
+    sheet: bool
+    draft: str
+    discard: bool
+    popover: bool
+    alert: bool
+    confirm: bool
+    // Navigation and tabs
+    path: Vec<u64>
+    subtab: u64
+    // Gestures
+    said: str
+    x: f64
+    y: f64
+    rest_x: f64
+    rest_y: f64
+    hovered: bool
+    open: bool
+    // Text input
+    email: str
+    phone: str
+    focus: u64
+    sent: str
+    // The system's appearance
+    dark: bool
 }
 
 @derive(swiftui.Message)
@@ -33,9 +63,46 @@ pub enum Msg {
     Click
     Reset
     Picture(str)
+
     Add
     Remove(u64)
+    Move(u64, u64)
     Reverse
+    Clear
+    Query(str)
+    Select(Option<u64>)
+    Reload
+    Reloaded
+
+    Sheet
+    CloseSheet
+    Draft(str)
+    Save
+    Discard
+    KeepEditing
+    Popover
+    ClosePopover
+    Alert
+    CloseAlert
+    Confirm
+    CloseConfirm
+
+    Push
+    Back(u64)
+    Subtab(u64)
+
+    Said(str)
+    Dragged(swiftui.Drag)
+    Hover(bool)
+    Open
+
+    Email(str)
+    Phone(str)
+    Focus(u64, bool)
+    Next
+    Send
+
+    Appearance(bool)
 }
 
 pub fn start() -> State {
@@ -53,10 +120,38 @@ pub fn start() -> State {
         picture: "assets/icon.svg"
         entries: [Entry { key: 1, title: "Apples" }, Entry { key: 2, title: "Bread" }, Entry { key: 3, title: "Coffee" }]
         next_key: 4
+        query: ""
+        selected: .None
+        loading: false
+        sheet: false
+        draft: ""
+        discard: false
+        popover: false
+        alert: false
+        confirm: false
+        path: []
+        subtab: 0
+        said: "Nothing yet"
+        x: 0.0
+        y: 0.0
+        rest_x: 0.0
+        rest_y: 0.0
+        hovered: false
+        open: false
+        email: ""
+        phone: ""
+        focus: 0
+        sent: ""
+        dark: false
     }
 }
 
-pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
+priv fn add(mut s: State, move title: str) {
+    s.entries.push(Entry { key: s.next_key, title })
+    s.next_key += 1
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
     match move msg {
         .Tab(tab) => s.tab = tab
         .Name(text) => s.name = text
@@ -70,158 +165,137 @@ pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) {
         .Click => s.clicks += 1
         .Reset => s.clicks = 0
         .Picture(text) => s.picture = text
+
         .Add => {
-            s.entries.push(Entry { key: s.next_key, title: "Item ${s.next_key}" })
-            s.next_key += 1
+            let title = "Item ${s.next_key}"
+            add(mut s, move title)
         }
-        .Remove(key) => s.entries = s.entries.filter { e => e.key != key }
+        .Remove(key) => {
+            s.entries = s.entries.filter { e => e.key != key }
+            if s.selected == .Some(key) { s.selected = .None }
+        }
+        // While searching, the positions are those of the rows that match, so the list stays put.
+        .Move(from, to) => {
+            if !s.query.is_empty() { return }
+            try {
+                let row = s.entries.remove(from)?
+                s.entries.insert(to, row)?
+            } catch {
+                std.NotFound { .. } => {}
+            }
+        }
         .Reverse => s.entries.reverse()
+        .Clear => {
+            s.entries = []
+            s.selected = .None
+        }
+        .Query(text) => s.query = text
+        .Select(key) => s.selected = key
+        .Reload => {
+            s.loading = true
+            let _ = cmds.after(900, .Reloaded)
+        }
+        .Reloaded => {
+            s.loading = false
+            let title = "Fetched ${s.next_key}"
+            add(mut s, move title)
+        }
+
+        .Sheet => {
+            s.sheet = true
+            s.draft = ""
+        }
+        // Closing with something typed asks first: the sheet stays, since the state still shows it.
+        .CloseSheet => {
+            if s.draft.is_empty() { s.sheet = false } else { s.discard = true }
+        }
+        .Draft(text) => s.draft = text
+        .Save => {
+            if s.draft.trim().is_empty() { return }
+            add(mut s, s.draft.trim().clone())
+            s.sheet = false
+        }
+        .Discard => {
+            s.discard = false
+            s.sheet = false
+        }
+        .KeepEditing => s.discard = false
+        .Popover => s.popover = true
+        .ClosePopover => s.popover = false
+        .Alert => s.alert = true
+        .CloseAlert => s.alert = false
+        .Confirm => s.confirm = true
+        .CloseConfirm => s.confirm = false
+
+        .Push => s.path.push(s.path.len() + 1)
+        .Back(depth) => s.path.truncate(depth)
+        .Subtab(i) => s.subtab = i
+
+        .Said(what) => s.said = what
+        .Dragged(d) => {
+            s.x = s.rest_x + d.dx
+            s.y = s.rest_y + d.dy
+            if d.ended {
+                s.rest_x = s.x
+                s.rest_y = s.y
+            }
+        }
+        .Hover(on) => s.hovered = on
+        .Open => s.open = !s.open
+
+        .Email(text) => s.email = text
+        .Phone(text) => s.phone = text
+        .Focus(field, on) => {
+            if on { s.focus = field } else if s.focus == field { s.focus = 0 }
+        }
+        .Appearance(dark) => s.dark = dark
+        .Next => s.focus = 2
+        .Send => {
+            s.sent = "Sent ${s.email} and ${s.phone}"
+            s.focus = 0
+        }
     }
-}
-
-priv fn note(move text: str) -> swiftui.View<Msg> {
-    .Styled(.Text(text), [.Font(.Callout), .Foreground(.Secondary)])
-}
-
-priv fn controls(s: State) -> swiftui.View<Msg> {
-    let hello = if s.name.is_empty() { "Type your name" } else { "Hello, ${s.name}" }
-    let flavours: Vec<str> = ["Vanilla", "Chocolate", "Pistachio"]
-    let sizes: Vec<str> = ["Small", "Medium", "Large"]
-    let flavour_name = flavours[s.flavour].clone()
-    let size_name = sizes[s.size].clone()
-    .Form([
-        .Section("Text", [
-            .Field("Name", s.name.clone(), { move t => .Name(t) }),
-            note(move hello),
-            .SecureField("Password", s.password.clone(), { move t => .Password(t) }),
-            note("${s.password.len()} bytes, kept in Blood"),
-            .Styled(.TextEditor(s.notes.clone(), { move t => .Notes(t) }), [.Label("Notes")]),
-            note("${std.text.count(s.notes, "\n") + 1} lines"),
-        ]),
-        .Section("Choices", [
-            .Toggle("Sound", s.sound, .Sound),
-            .Picker("Flavour", move flavours, s.flavour, { v => .Flavour(v) }),
-            .Styled(.Picker("Size", move sizes, s.size, { v => .Size(v) }), [.Segmented]),
-            note("$size_name $flavour_name, sound ${if s.sound { "on" } else { "off" }}"),
-            .Stepper("Scoops: ${s.count.to_u64()}", s.count, .{ min: 0.0, max: 5.0 }, { v => .Count(v) }),
-            .Row([.Text("Level"), .Styled(.Slider(s.level, .{ min: 0.0, max: 1.0 }, { v => .Level(v) }), [.Label("Level")])]),
-            .Progress(.Some(s.level)),
-            .Row([note("Level ${(s.level * 100.0).to_u64()}%"), .Spacer, .Progress(.None)]),
-        ]),
-        .Section("Buttons", [
-            .Row([
-                .Button("Click me", .Click),
-                .Styled(.Button("Prominent", .Click), [.Prominent]),
-                .IconButton("hand.thumbsup", "Like", .Click),
-                .Styled(.Button("Reset", .Reset), [.Disabled(s.clicks == 0)]),
-                .Spacer,
-                note("Clicks: ${s.clicks}"),
-            ]),
-        ]),
-    ])
-}
-
-priv fn swatch(move label: str, colour: swiftui.Color) -> swiftui.View<Msg> {
-    .Column([
-        .Styled(.Text(" "), [.Width(44.0), .Height(44.0), .Background(colour), .CornerRadius(8.0)]),
-        .Styled(.Text(label), [.Font(.Caption)]),
-    ])
-}
-
-priv fn heading(move text: str) -> swiftui.View<Msg> { .Styled(.Text(text), [.Font(.Headline)]) }
-
-priv fn styles() -> swiftui.View<Msg> {
-    .Scroll(.Styled(.Column([
-        .Styled(.Text("Large title"), [.Font(.LargeTitle), .Weight(.Bold)]),
-        .Styled(.Text("Title"), [.Font(.Title)]),
-        .Styled(.Text("Title 2, medium"), [.Font(.Title2), .Weight(.Medium)]),
-        .Styled(.Text("Headline"), [.Font(.Headline)]),
-        .Text("Body"),
-        .Styled(.Text("Callout, secondary"), [.Font(.Callout), .Foreground(.Secondary)]),
-        .Styled(.Text("Caption, semibold"), [.Font(.Caption), .Weight(.Semibold)]),
-        .Styled(.Text("22 points"), [.FontSize(22.0)]),
-        .Divider,
-        heading("Colours"),
-        .Row([
-            swatch("Primary", .Primary), swatch("Secondary", .Secondary), swatch("Accent", .Accent),
-            swatch("Red", .Red), swatch("Orange", .Orange), swatch("Green", .Green),
-            swatch("Surface", .Surface), swatch("RGB", .Rgb(146, 96, 214)),
-        ]),
-        .Divider,
-        heading("Cards"),
-        .Styled(.Column([
-            .Styled(.Text("Padding, then background, then corners"), [.Weight(.Semibold)]),
-            note("The card fills the width, with its text at the leading edge."),
-        ]), [.Spacing(4.0), .Padding(14.0), .Fill, .Align(.Leading), .Background(.Surface), .CornerRadius(10.0)]),
-        .Row([
-            .Styled(.Text("150 wide"), [.Width(150.0), .Height(40.0), .Background(.Surface), .CornerRadius(6.0)]),
-            .Styled(.Text("Trailing"), [
-                .Padding(8.0), .MaxWidth(220.0), .Align(.Trailing), .Background(.Surface), .CornerRadius(6.0),
-            ]),
-            .Styled(.Text("On accent"), [
-                .Foreground(.Rgb(255, 255, 255)), .Padding(10.0), .Background(.Accent), .CornerRadius(20.0),
-            ]),
-        ]),
-        .Divider,
-        heading("Alignment and spacing"),
-        .Row([
-            .Styled(.Column([.Text("Centred"), .Text("column")]), [.Align(.Center), .Spacing(2.0)]),
-            .Styled(.Column([.Text("Trailing"), .Text("one")]), [.Align(.Trailing), .Spacing(2.0)]),
-            .Styled(.Row([.Styled(.Text("Top"), [.Font(.Caption)]), .Styled(.Text("row"), [.FontSize(28.0)])]), [
-                .Align(.Top), .Spacing(24.0),
-            ]),
-        ]),
-    ]), [.Padding(16.0)]))
-}
-
-priv fn layout(s: State) -> swiftui.View<Msg> {
-    let rows: Vec<swiftui.Item<Msg>> = []
-    for e in s.entries {
-        rows.push(swiftui.Item {
-            key: e.key,
-            view: .Styled(.Row([
-                .Styled(.Symbol("circle.fill"), [.Foreground(.Accent), .Font(.Caption)]),
-                .Text(e.title.clone()),
-                .Spacer,
-                .IconButton("trash", "Delete ${e.title}", .Remove(e.key)),
-            ]), [.Padding(8.0), .Background(.Surface), .CornerRadius(8.0)]),
-        })
-    }
-    .Styled(.Column([
-        heading("Symbols and images"),
-        .Row([
-            .Styled(.Symbol("star.fill"), [.Foreground(.Orange), .FontSize(28.0), .Label("Star")]),
-            .Styled(.Symbol("leaf"), [.Foreground(.Green), .FontSize(28.0)]),
-            .Styled(.Image(s.picture.clone()), [.Width(48.0), .Height(48.0), .Label("Picture")]),
-            .Field("Image path", s.picture.clone(), { move t => .Picture(t) }),
-        ]),
-        .Divider,
-        .Row([
-            heading("List with stable keys"),
-            .Spacer,
-            .IconButton("arrow.up.arrow.down", "Reverse", .Reverse),
-            .IconButton("plus", "Add", .Add),
-        ]),
-        .List(move rows),
-    ]), [.Padding(16.0)])
 }
 
 pub fn view(s: State) -> swiftui.View<Msg> {
     let page: swiftui.View<Msg> = match s.tab {
-        .Some(1) => styles()
+        .Some(1) => styles(s)
         .Some(2) => layout(s)
+        .Some(3) => text_input(s)
+        .Some(4) => lists(s)
+        .Some(5) => presentation(s)
+        .Some(6) => navigation(s)
+        .Some(7) => tabs(s)
+        .Some(8) => menus(s)
+        .Some(9) => gestures(s)
         _ => controls(s)
     }
-    .Split(
+    let split: swiftui.View<Msg> = .Split(
         [
             .{ title: "Controls", icon: "slider.horizontal.3" },
             .{ title: "Styles", icon: "paintbrush" },
             .{ title: "Layout", icon: "square.grid.2x2" },
+            .{ title: "Text input", icon: "keyboard" },
+            .{ title: "Lists", icon: "list.bullet" },
+            .{ title: "Presentation", icon: "macwindow.on.rectangle" },
+            .{ title: "Navigation", icon: "square.stack" },
+            .{ title: "Tabs", icon: "rectangle.split.3x1" },
+            .{ title: "Menus", icon: "filemenu.and.selection" },
+            .{ title: "Gestures", icon: "hand.tap" },
         ],
         s.tab,
         { move t => .Tab(t) },
         move page,
     )
+    .With(move split, [
+        .OnDarkMode({ dark => .Appearance(dark) }),
+        .Commands("Demo", [
+            .Styled(.Button("Add Item", .Add), [.Shortcut("cmd+shift+a")]),
+            .Toggle("Sound", s.sound, .Sound),
+            .Divider,
+            .Menu("Go To", [.Button("Lists", .Tab(.Some(4))), .Button("Gestures", .Tab(.Some(9)))]),
+        ]),
+    ])
 }
 
 pub fn main() {

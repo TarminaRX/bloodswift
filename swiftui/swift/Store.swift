@@ -26,6 +26,8 @@ struct Patch: Decodable {
     let was: Int?
     let kids: [Piece]?
     let sub: [Patch]?
+    /// The same for what `.With` added: one patch, in a list since a struct can't hold itself.
+    let more: [Patch]?
 }
 
 /// Old children to keep, or a new one.
@@ -38,12 +40,9 @@ struct Piece: Decodable {
 extension Node {
     /// Stamps and measures a subtree that has just arrived.
     mutating func seal(_ stamps: inout UInt64) {
-        var size = 1
-        for i in children.indices {
-            children[i].seal(&stamps)
-            size += children[i].size
-        }
-        self.size = size
+        for i in children.indices { children[i].seal(&stamps) }
+        for i in extras.indices { extras[i].seal(&stamps) }
+        measure()
         stamps += 1
         stamp = stamps
     }
@@ -53,31 +52,45 @@ extension Node {
     mutating func apply(_ patch: Patch, _ stamps: inout UInt64) -> Bool {
         if var next = patch.set {
             next.children = children
+            next.extras = extras
             self = next
         }
+        guard Node.apply(patch, to: &children, &stamps) else { return false }
+        for change in patch.more ?? [] {
+            guard Node.apply(change, to: &extras, &stamps) else { return false }
+        }
+        measure()
+        stamps += 1
+        stamp = stamps
+        return true
+    }
+
+    /// The part of a patch about a list of nodes: which to keep, and what changed in them.
+    private static func apply(_ patch: Patch, to list: inout [Node], _ stamps: inout UInt64) -> Bool {
         if let pieces = patch.kids {
-            guard patch.was == children.count else { return false }
+            guard patch.was == list.count else { return false }
             var next: [Node] = []
-            next.reserveCapacity(children.count + 1)
+            next.reserveCapacity(list.count + 1)
             for piece in pieces {
                 if var node = piece.node {
                     node.seal(&stamps)
                     next.append(node)
-                } else if let from = piece.from, let count = piece.count, from >= 0, count >= 0, count <= children.count - from {
-                    next += children[from..<from + count]
+                } else if let from = piece.from, let count = piece.count, from >= 0, count >= 0, count <= list.count - from {
+                    next += list[from..<from + count]
                 } else {
                     return false
                 }
             }
-            children = next
+            list = next
         }
         for change in patch.sub ?? [] {
-            guard children.indices.contains(change.i), children[change.i].apply(change, &stamps) else { return false }
+            guard list.indices.contains(change.i), list[change.i].apply(change, &stamps) else { return false }
         }
-        size = children.reduce(1) { $0 + $1.size }
-        stamps += 1
-        stamp = stamps
         return true
+    }
+
+    mutating func measure() {
+        size = extras.reduce(children.reduce(1) { $0 + $1.size }) { $0 + $1.size }
     }
 }
 
@@ -93,6 +106,11 @@ extension Node {
             var child = $0.plain
             if kind != "list" { child.key = 0 }
             return child
+        }
+        node.extras = extras.map {
+            var extra = $0.plain
+            extra.key = 0
+            return extra
         }
         return node
     }
@@ -233,10 +251,12 @@ final class Store {
         return String(describing: all.plain) == String(describing: root.plain) && numbered(all, [])
     }
 
-    private func numbered(_ node: Node, _ path: [UInt64]) -> Bool {
-        root.at(path[...])?.id == node.id && node.children.enumerated().allSatisfy { i, child in
-            numbered(child, path + [node.kind == "list" ? child.key : UInt64(i)])
-        }
+    private func numbered(_ node: Node, _ path: [Step]) -> Bool {
+        root.at(path[...])?.id == node.id
+            && node.children.enumerated().allSatisfy { i, child in
+                numbered(child, path + [.child(node.kind == "list" ? child.key : UInt64(i))])
+            }
+            && node.extras.enumerated().allSatisfy { i, extra in numbered(extra, path + [.extra(i)]) }
     }
 
     /// For tests: spoils the tree here, by losing a node or by missing a frame.
@@ -244,7 +264,7 @@ final class Store {
         guard losingNode else { return rev -= 1 }
         var next: Node = root
         next.children.removeLast()
-        next.size = next.children.reduce(1) { $0 + $1.size }
+        next.measure()
         root = next
     }
 

@@ -1,0 +1,322 @@
+/// One page per subject.
+namespace gallery
+
+priv fn note(move text: str) -> swiftui.View<Msg> {
+    .Styled(.Text(text), [.Font(.Callout), .Foreground(.Secondary)])
+}
+
+priv fn heading(move text: str) -> swiftui.View<Msg> { .Styled(.Text(text), [.Font(.Headline)]) }
+
+/// A padded box to try gestures and menus on.
+priv fn card(move text: str, colour: swiftui.Color) -> swiftui.View<Msg> {
+    .Styled(.Text(text), [.Padding(14.0), .Width(220.0), .Background(colour), .CornerRadius(10.0)])
+}
+
+fn controls(s: State) -> swiftui.View<Msg> {
+    let hello = if s.name.is_empty() { "Type your name" } else { "Hello, ${s.name}" }
+    let flavours: Vec<str> = ["Vanilla", "Chocolate", "Pistachio"]
+    let sizes: Vec<str> = ["Small", "Medium", "Large"]
+    let flavour_name = flavours[s.flavour].clone()
+    let size_name = sizes[s.size].clone()
+    .Form([
+        .Section("Text", [
+            .Field("Name", s.name.clone(), { move t => .Name(t) }),
+            note(move hello),
+            .SecureField("Password", s.password.clone(), { move t => .Password(t) }),
+            note("${s.password.len()} bytes, kept in Blood"),
+            .Styled(.TextEditor(s.notes.clone(), { move t => .Notes(t) }), [.Label("Notes")]),
+            note("${std.text.count(s.notes, "\n") + 1} lines"),
+        ]),
+        .Section("Choices", [
+            .Toggle("Sound", s.sound, .Sound),
+            .Picker("Flavour", move flavours, s.flavour, { v => .Flavour(v) }),
+            .Styled(.Picker("Size", move sizes, s.size, { v => .Size(v) }), [.Segmented]),
+            note("$size_name $flavour_name, sound ${if s.sound { "on" } else { "off" }}"),
+            .Stepper("Scoops: ${s.count.to_u64()}", s.count, .{ min: 0.0, max: 5.0 }, { v => .Count(v) }),
+            .Row([.Text("Level"), .Styled(.Slider(s.level, .{ min: 0.0, max: 1.0 }, { v => .Level(v) }), [.Label("Level")])]),
+            .Progress(.Some(s.level)),
+            .Row([note("Level ${(s.level * 100.0).to_u64()}%"), .Spacer, .Progress(.None)]),
+        ]),
+        .Section("Buttons", [
+            .Row([
+                .Button("Click me", .Click),
+                .Styled(.Button("Prominent", .Click), [.Prominent]),
+                .IconButton("hand.thumbsup", "Like", .Click),
+                .Styled(.Button("Reset", .Reset), [.Disabled(s.clicks == 0)]),
+                .Spacer,
+                note("Clicks: ${s.clicks}"),
+            ]),
+        ]),
+    ])
+}
+
+priv fn swatch(move label: str, colour: swiftui.Color) -> swiftui.View<Msg> {
+    .Column([
+        .Styled(.Text(" "), [.Width(44.0), .Height(44.0), .Background(colour), .CornerRadius(8.0)]),
+        .Styled(.Text(label), [.Font(.Caption)]),
+    ])
+}
+
+fn styles(s: State) -> swiftui.View<Msg> {
+    .Scroll(.Styled(.Column([
+        .Styled(.Text("Large title"), [.Font(.LargeTitle), .Weight(.Bold)]),
+        .Styled(.Text("Title"), [.Font(.Title)]),
+        .Styled(.Text("Title 2, medium"), [.Font(.Title2), .Weight(.Medium)]),
+        .Styled(.Text("Headline"), [.Font(.Headline)]),
+        .Text("Body"),
+        .Styled(.Text("Callout, secondary"), [.Font(.Callout), .Foreground(.Secondary)]),
+        .Styled(.Text("Caption, semibold"), [.Font(.Caption), .Weight(.Semibold)]),
+        .Styled(.Text("22 points"), [.FontSize(22.0)]),
+        .Divider,
+        heading("Colours"),
+        note(if s.dark { "Drawn in Dark Mode" } else { "Drawn in Light Mode" }),
+        // Two rows, so that they fit a phone.
+        .Row([swatch("Primary", .Primary), swatch("Secondary", .Secondary), swatch("Accent", .Accent), swatch("Red", .Red)]),
+        .Row([
+            swatch("Orange", .Orange), swatch("Green", .Green), swatch("Surface", .Surface),
+            swatch("RGB", .Rgb(146, 96, 214)),
+        ]),
+        .Divider,
+        heading("Cards"),
+        .Styled(.Column([
+            .Styled(.Text("Padding, then background, then corners"), [.Weight(.Semibold)]),
+            note("The card fills the width, with its text at the leading edge."),
+        ]), [.Spacing(4.0), .Padding(14.0), .Fill, .Align(.Leading), .Background(.Surface), .CornerRadius(10.0)]),
+        .Row([
+            .Styled(.Text("150 wide"), [.Width(150.0), .Height(40.0), .Background(.Surface), .CornerRadius(6.0)]),
+            .Styled(.Text("Trailing"), [
+                .Padding(8.0), .MaxWidth(220.0), .Align(.Trailing), .Background(.Surface), .CornerRadius(6.0),
+            ]),
+            .Styled(.Text("On accent"), [
+                .Foreground(.Rgb(255, 255, 255)), .Padding(10.0), .Background(.Accent), .CornerRadius(20.0),
+            ]),
+        ]),
+        .Divider,
+        heading("Alignment and spacing"),
+        .Row([
+            .Styled(.Column([.Text("Centred"), .Text("column")]), [.Align(.Center), .Spacing(2.0)]),
+            .Styled(.Column([.Text("Trailing"), .Text("one")]), [.Align(.Trailing), .Spacing(2.0)]),
+            .Styled(.Row([.Styled(.Text("Top"), [.Font(.Caption)]), .Styled(.Text("row"), [.FontSize(28.0)])]), [
+                .Align(.Top), .Spacing(24.0),
+            ]),
+        ]),
+    ]), [.Padding(16.0)]))
+}
+
+fn layout(s: State) -> swiftui.View<Msg> {
+    .Styled(.Column([
+        heading("Symbols and images"),
+        .Row([
+            .Styled(.Symbol("star.fill"), [.Foreground(.Orange), .FontSize(28.0), .Label("Star")]),
+            .Styled(.Symbol("leaf"), [.Foreground(.Green), .FontSize(28.0), .Label("Leaf")]),
+            .Styled(.Image(s.picture.clone()), [.Width(48.0), .Height(48.0), .Label("Picture")]),
+            .Field("Image path", s.picture.clone(), { move t => .Picture(t) }),
+        ]),
+        .Divider,
+        heading("Nothing here yet"),
+        .Empty("tray", "No messages", "New ones show up here."),
+    ]), [.Padding(16.0)])
+}
+
+fn text_input(s: State) -> swiftui.View<Msg> {
+    .Form([
+        .Section("Return moves on, then sends", [
+            .With(.Styled(.Field("Email", s.email.clone(), { move t => .Email(t) }), [.Keyboard(.Email), .Capitalize(.Never)]), [
+                .Focused(s.focus == 1, { on => .Focus(1, on) }),
+                .OnSubmit(.Next),
+            ]),
+            .With(.Styled(.Field("Phone", s.phone.clone(), { move t => .Phone(t) }), [.Keyboard(.Phone)]), [
+                .Focused(s.focus == 2, { on => .Focus(2, on) }),
+                .OnSubmit(.Send),
+            ]),
+            .Row([
+                .Button("Focus email", .Focus(1, true)),
+                .Button("Focus phone", .Focus(2, true)),
+                .Spacer,
+                note("Focus: ${s.focus}"),
+            ]),
+            note(if s.sent.is_empty() { "Nothing sent" } else { s.sent.clone() }),
+        ]),
+    ])
+}
+
+fn lists(s: State) -> swiftui.View<Msg> {
+    let wanted = s.query.lower()
+    let rows: Vec<swiftui.Item<Msg>> = []
+    for e in s.entries {
+        if !e.title.lower().contains(wanted) { continue }
+        rows.push(.{
+            key: e.key,
+            view: .With(.Row([
+                .Styled(.Symbol("circle.fill"), [.Foreground(.Accent), .Font(.Caption), .Label("")]),
+                .Text(e.title.clone()),
+                .Spacer,
+                .IconButton("trash", "Delete ${e.title}", .Remove(e.key)),
+            ]), [
+                .Swipe([.Styled(.IconButton("trash", "Delete", .Remove(e.key)), [.Destructive])]),
+                .ContextMenu([.Styled(.Button("Delete", .Remove(e.key)), [.Destructive])]),
+            ]),
+        })
+    }
+    let chosen = if s.selected is .Some(k) { "Chosen: $k" } else { "None chosen" }
+    .Styled(.Column([
+        heading("Drag to reorder, swipe or press Delete"),
+        .Row([
+            note(move chosen),
+            .Spacer,
+            .IconButton("arrow.up.arrow.down", "Reverse", .Reverse),
+            .IconButton("plus", "Add", .Add),
+            .IconButton("xmark.circle", "Clear", .Clear),
+        ]),
+        .With(.List(move rows), [
+            .Search(s.query.clone(), { move t => .Query(t) }),
+            .Selection(s.selected, { move k => .Select(k) }),
+            .OnDelete({ k => .Remove(k) }),
+            .OnMove({ from, to => .Move(from, to) }),
+            .OnRefresh(s.loading, .Reload),
+            .WhenEmpty([.Empty("tray", "No items", "Press + to make one.")]),
+        ]),
+    ]), [.Padding(16.0)])
+}
+
+priv fn editor(s: State) -> swiftui.View<Msg> {
+    .With(.Form([
+        .Section("", [
+            .With(.Field("Title", s.draft.clone(), { move t => .Draft(t) }), [.OnSubmit(.Save)]),
+        ]),
+    ]), [
+        .Title("New item"),
+        .Toolbar([
+            .Styled(.Button("Cancel", .CloseSheet), [.Cancel]),
+            .Styled(.Button("Save", .Save), [.Prominent, .Disabled(s.draft.trim().is_empty())]),
+        ]),
+        .Confirm(swiftui.when(s.discard, .{
+            title: "Discard this item?",
+            buttons: [
+                .Styled(.Button("Discard", .Discard), [.Destructive]),
+                .Styled(.Button("Keep editing", .KeepEditing), [.Cancel]),
+            ],
+            closed: .KeepEditing,
+        })),
+    ])
+}
+
+fn presentation(s: State) -> swiftui.View<Msg> {
+    let popover: swiftui.View<Msg> = .Column([
+        .Text("A popover"),
+        .Toggle("Sound", s.sound, .Sound),
+    ])
+    .With(.Form([
+        .Section("Shown while the state says so", [
+            .Button("Sheet", .Sheet),
+            .With(.Button("Popover", .Popover), [.Popover(swiftui.when(s.popover, move popover), .ClosePopover)]),
+            .Button("Alert", .Alert),
+            .Button("Confirm", .Confirm),
+        ]),
+        .Section("State", [
+            note("sheet ${s.sheet}, popover ${s.popover}, alert ${s.alert}, confirm ${s.confirm}"),
+            note("${s.entries.len()} items, sound ${s.sound}"),
+        ]),
+    ]), [
+        .Sheet(swiftui.when(s.sheet, editor(s)), .CloseSheet),
+        .Alert(swiftui.when(s.alert, .{
+            title: "Nothing to save",
+            message: "Everything is already where you left it.",
+            closed: .CloseAlert,
+        })),
+        .Confirm(swiftui.when(s.confirm, .{
+            title: "Delete every item?",
+            message: "This empties the list.",
+            buttons: [.Styled(.Button("Delete all", .Clear), [.Destructive])],
+            closed: .CloseConfirm,
+        })),
+    ])
+}
+
+fn navigation(s: State) -> swiftui.View<Msg> {
+    let home: swiftui.View<Msg> = .With(.Form([
+        .Section("Pages", [.Button("Open the next page", .Push), note("${s.path.len()} open")]),
+    ]), [
+        .Title("Home"),
+        .Toolbar([.IconButton("plus", "Push a page", .Push)]),
+    ])
+    let pages: Vec<swiftui.View<Msg>> = []
+    for n in s.path {
+        pages.push(.With(.Column([
+            heading("Page $n"),
+            note("The back button and the swipe tell Blood."),
+            .Button("Deeper", .Push),
+            .Button("Back to the start", .Back(0)),
+        ]), [.Title("Page $n")]))
+    }
+    .Stack(move home, move pages, { depth => .Back(depth) })
+}
+
+fn tabs(s: State) -> swiftui.View<Msg> {
+    let page: swiftui.View<Msg> = match s.subtab {
+        0 => .Column([heading("Today"), note("Each tab's view is drawn when it is chosen.")])
+        1 => .Column([heading("Saved"), note("${s.entries.len()} items")])
+        _ => .Column([heading("Settings"), .Toggle("Sound", s.sound, .Sound)])
+    }
+    .Tabs(
+        [
+            .{ title: "Today", icon: "sun.max" },
+            .{ title: "Saved", icon: "bookmark" },
+            .{ title: "Settings", icon: "gearshape" },
+        ],
+        s.subtab,
+        { i => .Subtab(i) },
+        move page,
+    )
+}
+
+fn menus(s: State) -> swiftui.View<Msg> {
+    .Form([
+        .Section("Pull-down", [
+            .Menu("List", [
+                .Button("Add item", .Add),
+                .Button("Reverse", .Reverse),
+                .Divider,
+                .Toggle("Sound", s.sound, .Sound),
+                .Menu("More", [.Styled(.Button("Delete all", .Clear), [.Destructive])]),
+            ]),
+            .IconMenu("ellipsis.circle", "More", [.Button("Add item", .Add), .Button("Reverse", .Reverse)]),
+        ]),
+        .Section("Right-click or long-press", [
+            .With(card("Context menu", .Surface), [
+                .ContextMenu([.Button("Count a click", .Click), .Button("Reset", .Reset)]),
+            ]),
+        ]),
+        .Section("Keys", [
+            .Styled(.Button("Count a click (⌘K)", .Click), [.Shortcut("cmd+k")]),
+        ]),
+        .Section("State", [
+            note("${s.entries.len()} items, ${s.clicks} clicks, sound ${s.sound}"),
+            note("The Demo menu in the menu bar does the same."),
+        ]),
+    ])
+}
+
+fn gestures(s: State) -> swiftui.View<Msg> {
+    let more: Vec<swiftui.View<Msg>> = [.Button(if s.open { "Less" } else { "More" }, .Open)]
+    if s.open { more.push(card("This appeared with an animation", .Surface)) }
+    .Styled(.Column([
+        heading("Taps and presses"),
+        .With(card("Tap, double tap or hold", .Surface), [
+            .OnTap(.Said("Tapped")),
+            .OnDoubleTap(.Said("Double tapped")),
+            .OnLongPress(.Said("Held")),
+        ]),
+        note(s.said.clone()),
+        heading("Hover"),
+        .With(card(if s.hovered { "Pointer inside" } else { "Move over me" }, if s.hovered { .Accent } else { .Surface }), [
+            .OnHover({ on => .Hover(on) }),
+        ]),
+        heading("Animation"),
+        .Styled(.Column(move more), [.Animated]),
+        heading("Drag"),
+        .With(.Styled(card("Drag me", .Surface), [.Offset(s.x, s.y)]), [.OnDrag({ move d => .Dragged(d) })]),
+        note("Moved ${s.x.to_i64()}, ${s.y.to_i64()}"),
+        .Spacer,
+    ]), [.Padding(16.0)])
+}

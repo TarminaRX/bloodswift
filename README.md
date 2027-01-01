@@ -130,6 +130,39 @@ let _ = cmds.send(s.socket, "hello")
 
 `swiftui.Sse` turns the parts of an event stream into events. All of this goes through Apple's URLSession rather than Blood's own `http` package, whose TLS is unaudited.
 
+## Sheets, navigation, menus and the rest
+
+`.With(view, [..])` gives a view things to do: what it shows on top of itself, its title and toolbar, its
+menus, swipe actions and gestures. Blood decides what is shown, as with everything else, so each comes with
+the message that says the user closed it:
+
+```blood
+.With(page, [
+    .Title("Notes"),
+    .Toolbar([.IconButton("plus", "Add", .Add)]),
+    .Sheet(swiftui.when(s.editing, editor(s)), .Cancel),
+    .Confirm(swiftui.when(s.deleting, .{
+        title: "Delete this note?",
+        buttons: [.Styled(.Button("Delete", .Delete), [.Destructive])],
+        closed: .Keep,
+    })),
+])
+```
+
+| For | Write |
+|---|---|
+| Sheets, popovers, alerts, confirmations | `.Sheet` `.Popover` `.Alert` `.Confirm` |
+| Pages with the system's back | `.Stack(home, pages, { depth => .Back(depth) })`, `.Title` `.Toolbar` |
+| A tab bar, a sidebar | `.Tabs`, `.Split` |
+| Menus | `.Menu` `.IconMenu` views, `.ContextMenu`, `.Commands` (the Mac's menu bar, on the root view) |
+| Lists | `.OnDelete` `.OnMove` `.Swipe` `.Selection` `.OnRefresh` `.Search` `.WhenEmpty` |
+| Gestures | `.OnTap` `.OnDoubleTap` `.OnLongPress` `.OnDrag` `.OnHover` |
+| Text | `.OnSubmit` `.Focused`, and the styles `.Keyboard` `.Capitalize` |
+| Looks | the styles `.Animated` `.Offset` `.Shortcut` `.Destructive` `.Cancel`, and `.OnDarkMode` |
+
+Write each one every time and pass `.None`, `false` or an empty list for "not now", so a view keeps its
+focus and scroll position. [`examples/gallery`](examples/gallery) has one page for each row.
+
 To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
 
 ## Reaching the outside
@@ -193,6 +226,11 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 - **Blood still builds and compares the whole view** on every change. With 10,000 rows that is about
   5 ms on an M5, and SwiftUI takes about as long again.
 - **A list takes all the width on offer**, and its rows sit at its leading edge, or where `.Align` says.
+- **A list that can delete, reorder, select, refresh or swipe is SwiftUI's own**, which at 10,000 rows
+  takes about 80 ms of CPU per change and half a second longer to open. Plain lists don't. It takes no
+  `.Spacing`, and inside a `.Scroll` or `.Form` it needs a `.Height`.
+- **A Mac alert with only OK ignores Escape** (Return presses it), and Mac sheets and dialogs don't close
+  on a click outside. Both are the system's doing.
 - **Only lists are lazy.** 10,000 children in a `.Column` or `.Form` are all built.
 - **Request headers** are plain ASCII.
 - **A WebSocket reconnects only with `reconnect: true`**, and starts afresh: sign in again on `.Opened`.
@@ -207,4 +245,4 @@ phones. If a new Blood version needs more, the app will link and then fail to op
 - **A bare `blood check` or `blood lint` fails** on Blood's own `objc` package. Name the folders instead:
   `blood check swiftui examples/todo`.
 - **`leaks` reports a few small blocks.** They are buffers Blood keeps for reuse, and don't grow.
-- **Not tested:** light mode, VoiceOver, and the sidebar on an iPhone.
+- **Not tried by hand:** swiping, long press, pull to refresh and drag on an iPhone, and VoiceOver there.

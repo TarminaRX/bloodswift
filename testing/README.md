@@ -32,7 +32,14 @@ says Download. If that doesn't tell them apart, `"Delete #2"` is the second.
 |---|---|
 | `click` `toggle` `type` `pick` | `expect` (fails with the screen unless a whole text is there), `sees` (the same, as a yes or no), `mentions` (part of one) |
 | `drag` (slider), `increase` `decrease` (stepper) | `field` `checked` `number` `selected` |
-| `back` (leave a sidebar page) | `has` `enabled`, `screen` (all of it, as text) |
+| `back` (a stack's page, then a sidebar's), `dismiss` (a sheet or dialog) | `has` `enabled`, `screen` (all of it, as text) |
+| `submit` (Return), `focus_on` | |
+| `delete` `select` `move_row` `refresh` (lists) | |
+| `double_click` `hold` `drag_by` `hover`, `dark` (Dark Mode) | |
+
+A tap on a view, a menu's item, a swipe action and a menu bar command are all a `click`. A menu bar's item
+goes by a bare name only if nothing on screen has it; otherwise say `"Demo > Lists"`. While a sheet or
+dialog is up, what is behind it is disabled.
 
 `type` replaces what the field holds, one keystroke at a time. A control that is missing or disabled fails
 the test and shows the screen:
@@ -140,6 +147,7 @@ Know the limits:
 
 It runs natively, which is what `blood test` does by default; the VM refuses it.
 
-The kit tests what Blood describes. It doesn't run SwiftUI, so it says nothing about layout, focus,
+The kit tests what Blood describes. It doesn't run SwiftUI, so it says nothing about layout, whether
+SwiftUI really moves the focus,
 whether a control is scrolled out of sight, or how URLSession behaves. Keep a few tests that go through
 Swift for that, as the examples do.
