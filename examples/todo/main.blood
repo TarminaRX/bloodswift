@@ -68,8 +68,12 @@ priv extern service Callbacks {
     @c_symbol("todo_view") fn view() -> std.ffi.CFn<fn(u64, mut [u8]) -> u64>
 }
 
-pub fn main() {
+/// Starts the app: `main` calls it on the Mac, `ios/Main.swift` on the iPhone.
+@export("todo_start")
+pub fn launch() {
     provide { swiftui.Sys, Callbacks } {
         swiftui.run<State>("Blood + SwiftUI", move start(), Callbacks.event(), Callbacks.view())
     }
 }
+
+pub fn main() { launch() }
