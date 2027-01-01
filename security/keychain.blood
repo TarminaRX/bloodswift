@@ -17,6 +17,18 @@ pub service Keychain {
     fn remove(service: str, account: str) fails { SecurityError };
 }
 
+/// Lends the secret to `f` and wipes it afterwards. `.None` if there is no such item.
+///
+/// ```blood
+/// let header = security.Keychain.read("dev.example.notes", "token") { token => "Bearer ${std.text.from_utf8_lossy(token)}" }?
+/// ```
+pub fn Keychain.read<R>(service: str, account: str, f: |[u8]| -> R from {}) -> Option<R> needs { Keychain } fails { SecurityError } {
+    let found = Keychain.get(service, account)?
+    let .Some(secret) = move found else { return .None }
+    defer std.crypto.Secret.wipe(move secret)
+    .Some(std.crypto.Secret.with_bytes(secret, f))
+}
+
 pub layer Keychain.Live: Keychain needs { KeychainSys } {
     fn set(service: str, account: str, secret: [u8]) fails { SecurityError } {
         check_names(service, account)?

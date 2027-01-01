@@ -110,3 +110,11 @@ test "statuses become typed errors" {
         assert got == want[i]
     }
 }
+
+test "a secret is lent and comes back as what was made of it" {
+    provide { Keychain.Memory } {
+        assert Keychain.read<u64>("s", "a") { _ => 1 }? == .None
+        Keychain.set("s", "a", std.bytes.of_str("hunter2"))?
+        assert Keychain.read("s", "a") { secret => "Bearer ${std.text.from_utf8_lossy(secret)}" }? == .Some("Bearer hunter2")
+    }
+}
