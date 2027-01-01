@@ -1,58 +1,84 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<div align="center">
 
-# bloodswift
+<img src="assets/icon.svg" width="96" height="96" alt="bloodswift icon">
 
-Build Mac and iPhone apps in [Blood](https://blood-lang.org/), with SwiftUI and Apple's frameworks.
-Inspired by [rswift](https://github.com/eugenehp/rswift), but sharing no code with it.
+<h1>bloodswift</h1>
 
-![The gallery app](assets/gallery.png)
+<p><strong>Native Mac and iPhone apps in Blood — SwiftUI draws the screen, Blood owns the rest.</strong></p>
 
-Blood is pre-alpha, and so is this.
+<p>
+  <a href="https://blood-lang.org/"><img src="https://img.shields.io/badge/Blood-0.0.30-C91232?style=flat-square&labelColor=18181B" alt="Blood 0.0.30"></a>
+  <img src="https://img.shields.io/badge/Platforms-macOS%2015%2B%20%C2%B7%20iOS%2017%2B-27272A?style=flat-square&logo=apple&logoColor=FFFFFF&labelColor=18181B" alt="macOS 15+ and iOS 17+">
+  <img src="https://img.shields.io/badge/Renderer-SwiftUI-27272A?style=flat-square&logo=swift&logoColor=FFFFFF&labelColor=18181B" alt="SwiftUI">
+  <img src="https://img.shields.io/badge/Status-Pre--Alpha-82051F?style=flat-square&labelColor=18181B" alt="Pre-Alpha">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-27272A?style=flat-square&labelColor=18181B" alt="MIT License"></a>
+</p>
 
-## Packages
+<p>
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#packages">Packages</a> ·
+  <a href="#how-it-works">How it works</a> ·
+  <a href="#effects-and-testing">Effects &amp; testing</a> ·
+  <a href="#examples">Examples</a> ·
+  <a href="#running-on-iphone">iPhone</a> ·
+  <a href="#known-limits">Known limits</a>
+</p>
 
-| Package | What it does | iPhone |
-|---|---|---|
-| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background work, web requests, live streams, WebSockets | yes |
-| [`testing/`](testing) | `swiftui.testing`: tests with no window, random users, model checking | tests only |
-| [`foundation/`](foundation) | Saved settings, system info, bundle, locale, dates, standard folders | yes |
-| [`security/`](security) | Keychain passwords and tokens | yes |
-| [`appkit/`](appkit) | Clipboard, alerts, file panels, screens, Finder, Dock badge | Mac only |
+<br>
 
-## Try it
+<img src="assets/gallery.png" alt="The gallery example running on macOS">
 
-Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.30 (`blood toolchain install 0.0.30`). From a clone of this repo:
+</div>
+
+<br>
+
+`bloodswift` lets you write native macOS and iOS apps in [Blood](https://blood-lang.org/) on top of SwiftUI and Apple's system frameworks. An app is four things: a state type, a message enum, `view`, and `update`. No C structs, no Objective-C selectors, no delegate callbacks in app code — and the same source builds for Mac and iPhone.
+
+| Concern | You write | bloodswift handles |
+| :--- | :--- | :--- |
+| **UI & state** | `State`, `Msg`, `view(s)`, `update(s, msg, cmds)` in plain Blood | JSON view encoding, tree diffing, and incremental patches to Swift |
+| **Rendering** | Declarative `.Column`, `.List`, `.With` view trees | Native SwiftUI views, lazy list cells, and event routing back to Blood |
+| **System APIs** | Typed effect requirements (`needs { foundation.Defaults }`) | Private Objective-C / Swift bridges and composable `Live` layers |
+| **Verification** | Plain Blood tests with `.Memory`, `.Stub`, and `.Fixed` layers | Headless testing via `swiftui.testing` — no window, no real user data |
+
+> **Pre-alpha software:** Blood `0.0.30` is pre-alpha, and so is `bloodswift`. Inspired by [rswift](https://github.com/eugenehp/rswift), with no shared code.
+
+---
+
+## Quickstart
+
+Requires an **Apple silicon Mac** running **macOS 15+**, **Xcode**, and **Blood 0.0.30** (`blood toolchain install 0.0.30`).
+
+From a clone of this repository:
 
 ```sh
-tools/install.sh               # links `bloodswift` into ~/.local/bin
+tools/install.sh                 # links `bloodswift` into ~/.local/bin
 bloodswift new hello && cd hello
-bloodswift run                 # builds and opens the Mac app
+bloodswift run                   # builds and launches the Mac app
 ```
 
-| Command | What you get |
-|---|---|
-| `bloodswift new NAME` | A new app in its own folder. `"My Notes"` works too |
-| `bloodswift run` | The app, open on your Mac. What it prints stays in the terminal |
-| `bloodswift test` | Your tests, without a window |
-| `bloodswift build` | `build/Hello.app`, with its name and icon, signed for this Mac only |
-| `bloodswift iphone` | The app on your iPhone ([more](#on-an-iphone)) |
+### CLI commands
 
-A project holds your files and a few Blood needs:
+| Command | What it does |
+| :--- | :--- |
+| `bloodswift new NAME` | Scaffolds a new app in its own directory (`"My Notes"` works too) |
+| `bloodswift run` | Builds and opens the Mac app; stdout/stderr stays attached to your terminal |
+| `bloodswift test` | Runs your test suite headlessly, without opening a window |
+| `bloodswift build` | Produces `build/Hello.app` with name and icon, ad-hoc signed for this Mac |
+| `bloodswift iphone` | Builds, signs, installs, and launches on a connected iPhone ([details](#running-on-iphone)) |
 
-| File | What it is |
-|---|---|
-| `main.blood`, `main_tests.blood` | The app and its tests |
-| `app.toml` | Name, id, version, icon, and the oldest macOS and iOS it runs on |
-| `icon.svg` | Square art, SVG or PNG. Each platform rounds it its own way |
-| `package.blood`, `workspace.blood`, `package.lock` | Blood's own: packages used, and the Blood version |
+### Project layout
 
-Each command copies the library from your clone into the project's `.bloodswift/` folder, which git
-ignores. So `git pull` in the clone updates every project, and `blood test` and `blood check hello` work
-in a project as usual. Blood only accepts packages inside the project, and a fetched one would arrive
-without its compiled Swift half, hence the copy. Keep the clone where it is, or run `tools/install.sh`
-again after moving it.
+| Path | Role |
+| :--- | :--- |
+| `main.blood`, `main_tests.blood` | Application code and unit/UI tests |
+| `app.toml` | App name, bundle ID, version, icon path, and minimum macOS / iOS targets |
+| `icon.svg` | Square artwork (SVG or PNG); each platform applies its own masking |
+| `package.blood`, `workspace.blood`, `package.lock` | Blood package manifest, dependencies, and pinned toolchain version |
 
-To save settings or read the system, add the `foundation` package in `package.blood`:
+Each CLI command syncs the library from your local clone into the project's git-ignored `.bloodswift/` directory. Running `git pull` in your `bloodswift` clone updates every project on the next build, and standard `blood test` / `blood check hello` commands continue to work inside projects. Blood only resolves packages local to the project, and a remote fetch wouldn't include the compiled Swift static library, hence the local copy. Keep your clone in place — or rerun `tools/install.sh` if you move it.
+
+To add Apple framework services (such as persistent settings or system info), declare them in `package.blood`:
 
 ```blood
 deps: [
@@ -62,33 +88,31 @@ deps: [
 ]
 ```
 
-### The examples
+---
 
-```sh
-./build.sh                  # builds everything; run it before `blood test`
-examples/gallery/gallery    # every view and style
-ROWS=10000 examples/rows/rows  # a long list (TICK=1 changes it by itself)
-examples/clock/clock        # a timer, background work and a web request
-examples/web/web            # any web request, and pictures
-examples/live/live          # download progress, a live event stream, a WebSocket
-examples/todo/todo          # a to-do list that remembers its tasks
-examples/dialog/dialog      # alerts and file panels from a SwiftUI app
-examples/desktop/desktop    # AppKit from the command line
-examples/sysinfo/demo       # Foundation and the keychain
-examples/frameworks/demo    # Metal, Accelerate and CryptoKit, called directly
-```
+## Packages
 
-## Writing an app
+| Package | Capabilities | iPhone |
+| :--- | :--- | :---: |
+| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background tasks, HTTP, streaming, SSE, WebSockets | Yes |
+| [`testing/`](testing) | `swiftui.testing`: headless screen driver, randomized user fuzzing, model checking | Tests only |
+| [`foundation/`](foundation) | Saved settings (`Defaults`), system info, bundle metadata, locale, dates, standard folders | Yes |
+| [`security/`](security) | Keychain storage for passwords and tokens | Yes |
+| [`appkit/`](appkit) | Clipboard, native alerts, file panels, screens, Finder / Workspace, Dock badge | Mac only |
 
-An app is a state, a message type, and two functions: `update` changes the state, `view` describes the
-screen. [`examples/todo/main.blood`](examples/todo/main.blood) is a whole app in about 90
-lines, and [`store.blood`](examples/todo/store.blood) beside it saves the list.
+---
+
+## How it works
+
+State lives exclusively in Blood. On launch, Blood serializes the view tree to Swift as JSON; on subsequent updates, it diffs the tree and sends only what changed. Swift renders real SwiftUI views — constructing only visible rows in lists — and sends user interactions back to Blood, which resolves the message and runs `update`. **Swift holds no application state.**
+
+Here is a minimal timer. For a complete ~90-line persisted app, see [`examples/todo/main.blood`](examples/todo/main.blood) and [`examples/todo/store.blood`](examples/todo/store.blood).
 
 ```blood
 pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
     match move msg {
         .Start => {
-            cmds.cancel(s.timer) // in case it is already running
+            cmds.cancel(s.timer) // cancel any in-flight timer first
             s.timer = cmds.after(1000, .Tick)
         }
         .Tick => {
@@ -108,18 +132,16 @@ pub fn view(s: State) -> swiftui.View<Msg> {
 }
 ```
 
-Blood sends the view to Swift as JSON, and after that only what changed. Swift draws it with real
-SwiftUI views and builds only the rows of a list that are in sight. A click goes back to Blood, which
-finds its message and runs `update`. Swift keeps no app state.
+### Networking, streams, and WebSockets
 
-Web requests can use any method, headers and raw bytes, or save straight to a file:
+`cmds.fetch` supports arbitrary HTTP methods, custom headers, raw byte bodies, and direct file downloads:
 
 ```blood
 let _ = cmds.fetch(swiftui.HttpRequest { url, method: "POST", body: std.bytes.of_str(json) }, .Sent)
 let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path }, .Downloaded)
 ```
 
-Replies can also arrive bit by bit. Each step is a message, and `cmds.cancel(id)` ends any of them:
+Long-lived transfers emit incremental messages as data arrives, and any command can be cancelled with `cmds.cancel(id)`:
 
 ```blood
 let _ = cmds.fetch(swiftui.HttpRequest { url, save_to: path, progress: true }, .Downloading) // .Progress, then .Reply
@@ -128,13 +150,11 @@ s.socket = cmds.connect(swiftui.SocketRequest { url, reconnect: true }, .Talking
 let _ = cmds.send(s.socket, "hello")
 ```
 
-`swiftui.Sse` turns the parts of an event stream into events. All of this goes through Apple's URLSession rather than Blood's own `http` package, whose TLS is unaudited.
+`swiftui.Sse` parses streamed chunks into Server-Sent Events. All networking runs through Apple's `URLSession` rather than Blood's built-in `http` package (whose TLS implementation is unaudited).
 
-## Sheets, navigation, menus and the rest
+### Presentation, navigation, menus, and gestures
 
-`.With(view, [..])` gives a view things to do: what it shows on top of itself, its title and toolbar, its
-menus, swipe actions and gestures. Blood decides what is shown, as with everything else, so each comes with
-the message that says the user closed it:
+`.With(view, [...])` attaches overlays, chrome, menus, and interactions to any view. Because Blood owns presentation state, every dismissible surface carries the message to fire when the user closes it:
 
 ```blood
 .With(page, [
@@ -149,26 +169,24 @@ the message that says the user closed it:
 ])
 ```
 
-| For | Write |
-|---|---|
-| Sheets, popovers, alerts, confirmations | `.Sheet` `.Popover` `.Alert` `.Confirm` |
-| Pages with the system's back | `.Stack(home, pages, { depth => .Back(depth) })`, `.Title` `.Toolbar` |
-| A tab bar, a sidebar | `.Tabs`, `.Split` |
-| Menus | `.Menu` `.IconMenu` views, `.ContextMenu`, `.Commands` (the Mac's menu bar, on the root view) |
-| Lists | `.OnDelete` `.OnMove` `.Swipe` `.Selection` `.OnRefresh` `.Search` `.WhenEmpty` |
-| Gestures | `.OnTap` `.OnDoubleTap` `.OnLongPress` `.OnDrag` `.OnHover` |
-| Text | `.OnSubmit` `.Focused`, and the styles `.Keyboard` `.Capitalize` |
-| Looks | the styles `.Animated` `.Offset` `.Shortcut` `.Destructive` `.Cancel`, and `.OnDarkMode` |
+| Surface | Primitives |
+| :--- | :--- |
+| **Sheets & dialogs** | `.Sheet`, `.Popover`, `.Alert`, `.Confirm` |
+| **Navigation** | `.Stack(home, pages, { depth => .Back(depth) })`, `.Title`, `.Toolbar` |
+| **Layout containers** | `.Tabs`, `.Split` |
+| **Menus** | `.Menu`, `.IconMenu`, `.ContextMenu`, `.Commands` (macOS menu bar on the root view) |
+| **Lists** | `.OnDelete`, `.OnMove`, `.Swipe`, `.Selection`, `.OnRefresh`, `.Search`, `.WhenEmpty` |
+| **Gestures** | `.OnTap`, `.OnDoubleTap`, `.OnLongPress`, `.OnDrag`, `.OnHover` |
+| **Text input** | `.OnSubmit`, `.Focused`, plus styles `.Keyboard`, `.Capitalize` |
+| **Appearance & shortcuts** | `.OnDarkMode`, plus styles `.Animated`, `.Offset`, `.Shortcut`, `.Destructive`, `.Cancel` |
 
-Write each one every time and pass `.None`, `false` or an empty list for "not now", so a view keeps its
-focus and scroll position. [`examples/gallery`](examples/gallery) has one page for each row.
+Keep modifiers present across renders — pass `.None`, `false`, or `[]` when inactive — so SwiftUI preserves view identity, focus, and scroll position. [`examples/gallery`](examples/gallery) exercises every row above, and [`examples/dialog/main.blood`](examples/dialog/main.blood) shows calling AppKit or Foundation directly from `update`.
 
-To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](examples/dialog/main.blood).
+---
 
-## Reaching the outside
+## Effects and testing
 
-Each thing an app can use is one service. A function names what it uses, and `provide` chooses the real
-thing or a stand-in:
+Every external capability is modeled as a Blood `service`. Functions declare what they depend on via `needs`, and `provide` supplies either the real Apple framework layer or an in-memory test double:
 
 ```blood
 fn remember(s: State) needs { foundation.Defaults } {
@@ -176,77 +194,106 @@ fn remember(s: State) needs { foundation.Defaults } {
 }
 
 test "the list survives a restart" {
-    provide { foundation.Defaults.Memory } { .. } // no settings are touched
+    provide { foundation.Defaults.Memory } { .. } // touches no real system defaults
 }
 ```
 
-| Service | Stand-in for tests |
-|---|---|
-| `foundation.Defaults`: saved settings, with `save` and `load` for whole values | `.Memory` |
+| Service | Test stand-in |
+| :--- | :--- |
+| `foundation.Defaults` — typed `save` / `load` for whole values | `.Memory` |
 | `foundation.System`, `.Bundle`, `.Locale`, `.Dates`, `.Folders` | `.Stub` |
-| `security.Keychain`: passwords and tokens | `.Memory` |
-| `appkit.Dialogs`: alerts, questions, file panels | `.Stub([.Click("Yes")])`, answers in advance |
+| `security.Keychain` — passwords and tokens | `.Memory` |
+| `appkit.Dialogs` — alerts, prompts, open/save panels | `.Stub([.Click("Yes")])` (scripted responses) |
 | `appkit.Clipboard`, `.Workspace`, `.Dock` | `.Memory` |
 | `appkit.Screens`, `.Appearance` | `.Fixed` |
 
-`provide { swiftui.Live, foundation.Live, security.Live, appkit.Live }` gives the real ones, or any of them. Random bytes and the host
-name come from Blood's own `std.sys.Random` and `std.sys.Env`.
+`Live` bundles are scoped per package and compose cleanly:
 
-## On an iPhone
-
-Plug in an unlocked iPhone with iOS 17 or later, and in your app's folder:
-
-```sh
-bloodswift iphone              # builds, signs, installs and opens it
+```blood
+provide { swiftui.Live, foundation.Live, security.Live, appkit.Live } { .. }
 ```
 
-You need an Apple ID in Xcode > Settings > Accounts, with an "Apple Development" certificate. The first
-time, also trust yourself on the phone: Settings > General > VPN & Device Management.
+Random bytes and hostnames come from Blood's own `std.sys.Random` and `std.sys.Env`.
 
-A free account works, within Apple's limits: an app stops opening after 7 days (run the command again),
-only three can be on the phone, and you can make only a few new ids a week. `BUNDLE_ID=<id> bloodswift
-iphone` reuses one, replacing that app. `DEVICE=<udid>` and `TEAM_ID=<id>` pick a phone and a team.
+---
 
-`ios/build.sh` does the same for an example: the to-do app, or `ios/build.sh live`.
+## Examples
 
-Some things differ there:
+Build the Swift libraries and every example from the repository root first (also required before running `blood test`):
 
-- `std.sys.Env.hostname` says `localhost`.
-- `foundation.Folders` are the app's own, and their paths change with each install.
-- A keychain item belongs to the app alone, can't be read while the phone is locked, and stays when the
-  app is deleted.
-- `foundation.Defaults.Suite` with the app's own bundle id means the app's own settings, and sharing a
-  suite between apps needs an app group.
+```sh
+./build.sh
+```
 
-Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
-phones. If a new Blood version needs more, the app will link and then fail to open.
+Then run any example directly:
+
+```sh
+examples/gallery/gallery       # every view, modifier, and style
+ROWS=10000 examples/rows/rows  # 10,000-row virtualized list (add TICK=1 for live updates)
+examples/clock/clock           # timers, background work, and an HTTP request
+examples/web/web               # arbitrary HTTP requests and remote images
+examples/live/live             # download progress, SSE event stream, and WebSocket
+examples/todo/todo             # persisted to-do list (~90 lines of Blood)
+examples/dialog/dialog         # AppKit alerts and file panels from a SwiftUI app
+examples/desktop/desktop       # AppKit utilities from the command line
+examples/sysinfo/demo          # Foundation services and Keychain access
+examples/frameworks/demo       # calling Metal, Accelerate, and CryptoKit directly
+```
+
+---
+
+## Running on iPhone
+
+Connect an unlocked iPhone running **iOS 17 or later**, then run from your app directory:
+
+```sh
+bloodswift iphone              # builds, signs, installs, and launches
+```
+
+You'll need an Apple ID configured in **Xcode → Settings → Accounts** with an **Apple Development** certificate. On first install, trust your developer profile on the device under **Settings → General → VPN & Device Management**.
+
+- **Free Apple IDs work** within Apple's normal limits: apps expire after 7 days (re-run `bloodswift iphone` to re-sign), at most 3 apps can be installed at once, and bundle ID creation is weekly rate-limited.
+- Pass `BUNDLE_ID=<id> bloodswift iphone` to reuse an existing bundle ID and replace that app.
+- Pass `DEVICE=<udid>` or `TEAM_ID=<id>` when targeting a specific device or signing team.
+- Use `ios/build.sh` to run the repo's examples on device (defaults to `todo`; e.g. `ios/build.sh live`).
+
+### Platform differences on iOS
+
+- `std.sys.Env.hostname` returns `localhost`.
+- `foundation.Folders` resolves to the app's sandbox container, whose path changes across installs.
+- Keychain items are scoped to the app, unreadable while the device is locked, and persist across app deletion.
+- `foundation.Defaults.Suite` with your own bundle ID maps to the app's standard defaults; sharing a suite across apps requires an App Group.
+- Blood's runtime uses two symbols introduced in iOS 17.4 (`os_sync_*`); [`ios/app/Wait.c`](ios/app/Wait.c) shims them for iOS 17.0–17.3. If a future Blood toolchain adds newer symbols, the binary may link and fail at launch on older iOS versions.
+
+---
 
 ## Known limits
 
-- **Blood still builds and compares the whole view** on every change. With 10,000 rows that is about
-  5 ms on an M5, and SwiftUI takes about as long again.
-- **A list takes all the width on offer**, and its rows sit at its leading edge, or where `.Align` says.
-- **A list that can delete, reorder, select, refresh or swipe is SwiftUI's own**, which at 10,000 rows
-  takes about 80 ms of CPU per change and half a second longer to open. Plain lists don't. It takes no
-  `.Spacing`, and inside a `.Scroll` or `.Form` it needs a `.Height`.
-- **A Mac alert with only OK ignores Escape** (Return presses it), and Mac sheets and dialogs don't close
-  on a click outside. Both are the system's doing.
-- **Only lists are lazy.** 10,000 children in a `.Column` or `.Form` are all built.
-- **Request headers** are plain ASCII.
-- **A WebSocket reconnects only with `reconnect: true`**, and starts afresh: sign in again on `.Opened`.
-  Messages on their way when it drops can be lost. A server that stops answering is noticed within 40
-  seconds.
-- **A busy stream redraws at most 60 times a second.** Wikipedia's live edits still take 13 to 18% of
-  one M5 core.
-- **A reply not saved to a file is held in memory**, whatever its size.
-- **Cancelling background work** hides its result but doesn't stop it.
-- **The keychain ties an item to the program that saved it.** Rebuilding an unsigned program can make
-  macOS ask before it reads the item again.
-- **A bare `blood check` or `blood lint` fails** on Blood's own `objc` package. Name the folders instead:
-  `blood check swiftui examples/todo`.
-- **`leaks` reports a few small blocks.** They are buffers Blood keeps for reuse, and don't grow.
-- **Not tried by hand:** swiping, long press, pull to refresh and drag on an iPhone, and VoiceOver there.
+### Performance & layout
+
+- **Full-tree rebuild on each turn.** Blood rebuilds and diffs the entire view tree on every state change. At 10,000 rows, that takes ~5 ms on an M5, with SwiftUI taking roughly another 5 ms.
+- **Interactive lists use SwiftUI's `List`.** Plain lists are lightweight, but lists with `.OnDelete`, `.OnMove`, `.Selection`, `.OnRefresh`, or `.Swipe` delegate to SwiftUI's native `List` — at 10,000 rows, expect ~80 ms CPU per change and ~500 ms longer open time. Interactive lists ignore `.Spacing` and require an explicit `.Height` inside `.Scroll` or `.Form`.
+- **Lists take full available width.** Rows align to the leading edge unless directed otherwise with `.Align`.
+- **Only lists are lazy.** Putting 10,000 children directly in a `.Column` or `.Form` materializes all of them eagerly.
+- **60 Hz ceiling on busy streams.** High-frequency streams redraw at most 60 times per second; Wikipedia's live edit firehose still uses ~13–18% of one M5 core.
+
+### Networking & runtime
+
+- **In-memory responses.** Any HTTP reply without `save_to` is buffered wholly in memory, regardless of size.
+- **ASCII request headers.** Custom HTTP header values must be plain ASCII.
+- **WebSocket reconnects start fresh.** Automatic reconnection requires `reconnect: true`, drops any in-flight messages, and requires re-authenticating on `.Opened`. Silent server disconnects are detected within ~40 seconds.
+- **Background task cancellation is cooperative.** Cancelling background work discards its reply when it finishes rather than preempting execution.
+- **Keychain & unsigned rebuilds.** macOS binds Keychain entries to the saving binary's code signature; rebuilding an unsigned Mac executable can re-trigger an access prompt.
+- **`leaks` baseline.** Running `leaks` reports a few constant small blocks — these are Blood's reusable internal buffers and do not grow over time.
+
+### Tooling & platform
+
+- **macOS alert/sheet quirks.** A Mac alert with only an OK button ignores Escape (use Return), and macOS sheets/dialogs do not dismiss on an outside click — both are system behavior.
+- **Pass folder names to `blood check` / `blood lint`.** Running bare `blood check` fails on Blood's own `objc` package; target packages explicitly instead (e.g. `blood check swiftui examples/todo`).
+- **Untested by hand on iOS:** swipe actions, long press, pull-to-refresh, drag gestures, and VoiceOver on physical iPhone hardware.
+
+---
 
 ## License
 
-[MIT](LICENSE). Blood itself and its packages are MIT too.
+[MIT](LICENSE). Blood and its standard packages are MIT-licensed as well.
