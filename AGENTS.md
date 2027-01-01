@@ -40,7 +40,8 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/swift/` | The renderer: `App` (turns, store), `NodeView`, `Style`, `Commands`, `Http`, `Socket` |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
-| `ios/` | The iPhone build |
+| `tools/` | The `bloodswift` command for apps outside this repo, and `new`'s template |
+| `ios/` | The Xcode project the iPhone build copies, and `build.sh` for the examples |
 
 `to_node` and `message` must walk the tree in the same order; a property test checks it. Swift finds a
 control again by its path (`Node.at`), since Blood can change the screen before SwiftUI redraws.

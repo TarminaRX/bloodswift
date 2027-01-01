@@ -20,7 +20,48 @@ Blood is pre-alpha, and so is this.
 
 ## Try it
 
-Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25.
+Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25. From a clone of this repo:
+
+```sh
+tools/install.sh               # links `bloodswift` into ~/.local/bin
+bloodswift new hello && cd hello
+bloodswift run                 # builds and opens the Mac app
+```
+
+| Command | What you get |
+|---|---|
+| `bloodswift new NAME` | A new app in its own folder. `"My Notes"` works too |
+| `bloodswift run` | The app, open on your Mac. What it prints stays in the terminal |
+| `bloodswift test` | Your tests, without a window |
+| `bloodswift build` | `build/Hello.app`, with its name and icon, signed for this Mac only |
+| `bloodswift iphone` | The app on your iPhone ([more](#on-an-iphone)) |
+
+A project holds your files and a few Blood needs:
+
+| File | What it is |
+|---|---|
+| `main.blood`, `main_tests.blood` | The app and its tests |
+| `app.toml` | Name, id, version, icon, and the oldest macOS and iOS it runs on |
+| `icon.svg` | Square art, SVG or PNG. Each platform rounds it its own way |
+| `package.blood`, `workspace.blood`, `package.lock` | Blood's own: packages used, and the Blood version |
+
+Each command copies the library from your clone into the project's `.bloodswift/` folder, which git
+ignores. So `git pull` in the clone updates every project, and `blood test` and `blood check hello` work
+in a project as usual. Blood only accepts packages inside the project, and a fetched one would arrive
+without its compiled Swift half, hence the copy. Keep the clone where it is, or run `tools/install.sh`
+again after moving it.
+
+To save settings or read the system, add the `foundation` package in `package.blood`:
+
+```blood
+deps: [
+    Dep { name: "swiftui", allow_ffi: true }
+    Dep { name: "foundation", allow_ffi: true }
+    Dep { name: "objc", source: .Blood, allow_ffi: true }
+]
+```
+
+### The examples
 
 ```sh
 ./build.sh                  # builds everything; run it before `blood test`
@@ -90,10 +131,20 @@ To use AppKit or Foundation inside `update`, see [`examples/dialog/main.blood`](
 
 ## On an iPhone
 
-`ios/build.sh` builds the to-do app, then signs, installs and opens it; `ios/build.sh live` does the same
-for the live example. It needs iOS 17 or later, and an
-Apple ID with an "Apple Development" certificate in Xcode > Settings > Accounts. With a free account the
-app stops opening after 7 days; run the script again to renew it.
+Plug in an unlocked iPhone with iOS 17 or later, and in your app's folder:
+
+```sh
+bloodswift iphone              # builds, signs, installs and opens it
+```
+
+You need an Apple ID in Xcode > Settings > Accounts, with an "Apple Development" certificate. The first
+time, also trust yourself on the phone: Settings > General > VPN & Device Management.
+
+A free account works, within Apple's limits: an app stops opening after 7 days (run the command again),
+only three can be on the phone, and you can make only a few new ids a week. `BUNDLE_ID=<id> bloodswift
+iphone` reuses one, replacing that app. `DEVICE=<udid>` and `TEAM_ID=<id>` pick a phone and a team.
+
+`ios/build.sh` does the same for an example: the to-do app, or `ios/build.sh live`.
 
 Blood's runtime uses two functions that arrived in iOS 17.4. `ios/app/Wait.c` supplies them for older
 phones. If a new Blood version needs more, the app will link and then fail to open.

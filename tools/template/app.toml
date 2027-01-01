@@ -1,0 +1,7 @@
+name = "{{name}}"
+# Change this before you share the app. On an iPhone it says which app to replace.
+id = "{{id}}"
+version = "1.0"
+icon = "icon.svg"   # square art, PNG or SVG (Apple's renderer places SVG <text> badly)
+macos = "15.0"      # the oldest systems it runs on
+ios = "17.0"
