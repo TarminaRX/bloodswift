@@ -120,15 +120,11 @@ final class Store {
 struct BloodApp: App {
     var body: some Scene {
         #if os(macOS)
-        Window(title, id: "main") { root.frame(minWidth: 420, minHeight: 320) }
+        Window(title, id: "main") { Root(store: store).frame(minWidth: 420, minHeight: 320) }
+            .commands { MenuBar(store: store) }
         #else
-        WindowGroup { root }
+        WindowGroup { Root(store: store) }
         #endif
-    }
-
-    /// A split view runs to the window's edges: padding would push it under the toolbar.
-    private var root: some View {
-        NodeView(node: store.root, store: store).padding(store.root.kind == "split" ? 0 : 16)
     }
 }
 

@@ -9,6 +9,17 @@ priv enum Sent {
     Slid(str, f64)
     Chose(str, u64)
     Opened(str, Option<u64>)
+    /// A message a node holds as it is: the kind of node, and the tag.
+    Held(str, str)
+    Back(str, u64)
+    Tabbed(str, u64)
+    Deleted(str, u64)
+    Moved(str, u64, u64)
+    Searched(str, str)
+    Selected(str, Option<u64>)
+    Dragged(str, str)
+    Hovered(str, bool)
+    Focus(str, bool)
 }
 
 priv fn wrote0(move t: str) -> Sent { .Wrote("0", t) }
@@ -19,6 +30,26 @@ priv fn chose0(i: u64) -> Sent { .Chose("0", i) }
 priv fn chose1(i: u64) -> Sent { .Chose("1", i) }
 priv fn opened0(move i: Option<u64>) -> Sent { .Opened("0", i) }
 priv fn opened1(move i: Option<u64>) -> Sent { .Opened("1", i) }
+
+priv fn back0(n: u64) -> Sent { .Back("0", n) }
+priv fn back1(n: u64) -> Sent { .Back("1", n) }
+priv fn tabbed0(n: u64) -> Sent { .Tabbed("0", n) }
+priv fn tabbed1(n: u64) -> Sent { .Tabbed("1", n) }
+priv fn deleted0(k: u64) -> Sent { .Deleted("0", k) }
+priv fn deleted1(k: u64) -> Sent { .Deleted("1", k) }
+priv fn moved0(a: u64, b: u64) -> Sent { .Moved("0", a, b) }
+priv fn moved1(a: u64, b: u64) -> Sent { .Moved("1", a, b) }
+priv fn searched0(move t: str) -> Sent { .Searched("0", t) }
+priv fn searched1(move t: str) -> Sent { .Searched("1", t) }
+priv fn selected0(move k: Option<u64>) -> Sent { .Selected("0", k) }
+priv fn selected1(move k: Option<u64>) -> Sent { .Selected("1", k) }
+priv fn drag_text(d: Drag) -> str { "${d.x} ${d.y} ${d.dx} ${d.dy} ${d.ended}" }
+priv fn dragged0(move d: Drag) -> Sent { .Dragged("0", drag_text(d)) }
+priv fn dragged1(move d: Drag) -> Sent { .Dragged("1", drag_text(d)) }
+priv fn hovered0(on: bool) -> Sent { .Hovered("0", on) }
+priv fn hovered1(on: bool) -> Sent { .Hovered("1", on) }
+priv fn focus0(on: bool) -> Sent { .Focus("0", on) }
+priv fn focus1(on: bool) -> Sent { .Focus("1", on) }
 
 /// A small random number below `n`.
 @overflow(wrap)
@@ -44,12 +75,51 @@ priv fn kids(mut seed: u64, depth: u64, mut serial: u64) -> Vec<View<Sent>> {
     out
 }
 
+/// Extras of every kind, each maybe there. The first is a title naming the function each uses and
+/// the tag each message carries.
+priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<Sent>> {
+    serial += 1
+    let tag = "$k$serial"
+    let out: Vec<Extra<Sent>> = [.Title(tag.clone())]
+    for _ in 0..pick(mut seed, 4) {
+        let shown = pick(mut seed, 3) != 0
+        out.push(match pick(mut seed, 21) {
+            0 => .Sheet(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("sheet", tag.clone()))
+            1 => .Popover(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("popover", tag.clone()))
+            2 => .Alert(if shown { .Some(dialog(mut seed, depth, mut serial, "alert", tag)) } else { .None })
+            3 => .Confirm(if shown { .Some(dialog(mut seed, depth, mut serial, "confirm", tag)) } else { .None })
+            4 => .Toolbar(kids(mut seed, depth, mut serial))
+            5 => .ContextMenu(kids(mut seed, depth, mut serial))
+            6 => .Commands("$serial", kids(mut seed, depth, mut serial))
+            7 => .OnDelete(if k == 0 { deleted0 } else { deleted1 })
+            8 => .OnMove(if k == 0 { moved0 } else { moved1 })
+            9 => .Swipe(kids(mut seed, depth, mut serial))
+            10 => .OnRefresh(shown, .Held("onRefresh", tag.clone()))
+            11 => .Search("$serial", if k == 0 { searched0 } else { searched1 })
+            12 => .Selection(if shown { .Some(serial) } else { .None }, if k == 0 { selected0 } else { selected1 })
+            13 => .WhenEmpty(kids(mut seed, depth, mut serial))
+            14 => .OnTap(.Held("onTap", tag.clone()))
+            15 => .OnDoubleTap(.Held("onDoubleTap", tag.clone()))
+            16 => .OnLongPress(.Held("onLongPress", tag.clone()))
+            17 => .OnDrag(if k == 0 { dragged0 } else { dragged1 })
+            18 => .OnHover(if k == 0 { hovered0 } else { hovered1 })
+            19 => .OnSubmit(.Held("onSubmit", tag.clone()))
+            _ => .Focused(shown, if k == 0 { focus0 } else { focus1 })
+        })
+    }
+    out
+}
+
+priv fn dialog(mut seed: u64, depth: u64, mut serial: u64, move kind: str, tag: str) -> Dialog<Sent> {
+    Dialog { title: tag.clone(), buttons: kids(mut seed, depth, mut serial), closed: .Held(kind, tag.clone()) }
+}
+
 /// Any tree, every variant included.
 priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
     serial += 1
     let k = pick(mut seed, 2)
     // Only leaves once the tree is deep enough.
-    let kind = pick(mut seed, if depth == 0 { 17 } else { 25 })
+    let kind = pick(mut seed, if depth == 0 { 18 } else { 33 })
     let below = if depth == 0 { 0 } else { depth - 1 }
     match kind {
         0 => .Text("$serial")
@@ -72,19 +142,38 @@ priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
         14 => .Divider
         15 => .Row([])
         16 => .Split([], .None, opener(k), .Divider)
-        17 => .Row(kids(mut seed, below, mut serial))
-        18 => .Column(kids(mut seed, below, mut serial))
-        19 => {
+        17 => .Empty("tray", "$serial", "")
+        25 => .Menu("$serial", kids(mut seed, below, mut serial))
+        26 => .IconMenu("plus", "$serial", kids(mut seed, below, mut serial))
+        27 => {
+            // The first page starts with the tag of the function the stack uses.
+            let root: View<Sent> = .Column([.Text("$k"), random(mut seed, below, mut serial)])
+            let pages = kids(mut seed, below, mut serial)
+            .Stack(move root, move pages, if k == 0 { back0 } else { back1 })
+        }
+        28 => {
+            let tabs: Vec<Tab> = []
+            for _ in 0..1 + pick(mut seed, 3) { tabs.push(.{ title: "$k" }) }
+            let page = random(mut seed, below, mut serial)
+            .Tabs(move tabs, 0, if k == 0 { tabbed0 } else { tabbed1 }, move page)
+        }
+        29 | 30 | 31 | 32 => {
+            let inner = random(mut seed, below, mut serial)
+            .With(move inner, extras(mut seed, below, mut serial, k))
+        }
+        18 => .Row(kids(mut seed, below, mut serial))
+        19 => .Column(kids(mut seed, below, mut serial))
+        20 => {
             let items: Vec<Item<Sent>> = []
             for view in move kids(mut seed, below, mut serial) {
                 items.push(Item { key: items.len(), view })
             }
             .List(move items)
         }
-        20 => .Scroll(random(mut seed, below, mut serial))
-        21 => .Form(kids(mut seed, below, mut serial))
-        22 => .Section("$serial", kids(mut seed, below, mut serial))
-        23 => {
+        21 => .Scroll(random(mut seed, below, mut serial))
+        22 => .Form(kids(mut seed, below, mut serial))
+        23 => .Section("$serial", kids(mut seed, below, mut serial))
+        24 => {
             let tabs: Vec<Tab> = []
             for _ in 0..pick(mut seed, 3) { tabs.push(.{ title: "$k" }) }
             let detail = random(mut seed, below, mut serial)
@@ -94,12 +183,15 @@ priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
     }
 }
 
-/// What node `n` should send for the text "typed" and the number `value`.
-priv fn expected(n: Node, value: f64) -> Option<Sent> {
+/// What node `n` should send for `ev`. `tag` is what its extras carry, if it is one.
+priv fn expected(n: Node, tag: str, ev: Event) -> Option<Sent> {
+    let value = ev.value
     let first = n.options.get_view(0)
+    let which = if tag.is_empty() { "" } else { "${tag[..1]}" }
+    let on = value != 0.0
     if n.kind == "button" || n.kind == "iconButton" || n.kind == "toggle" { return .Some(.Press(n.text.clone())) }
-    if n.kind == "field" || n.kind == "secure" { return .Some(.Wrote(n.prompt.clone(), "typed")) }
-    if n.kind == "editor" { return .Some(.Wrote(n.text.clone(), "typed")) }
+    if n.kind == "field" || n.kind == "secure" { return .Some(.Wrote(n.prompt.clone(), ev.text.clone())) }
+    if n.kind == "editor" { return .Some(.Wrote(n.text.clone(), ev.text.clone())) }
     if n.kind == "slider" { return .Some(.Slid("${n.args[0].to_u64()}", value)) }
     if n.kind == "stepper" { return .Some(.Slid(n.text.clone(), value)) }
     if n.kind == "picker" {
@@ -115,45 +207,105 @@ priv fn expected(n: Node, value: f64) -> Option<Sent> {
         if value < 0.0 { return .Some(.Opened(tag.to_owned(), .None)) }
         return if value.to_u64() < n.options.len() { .Some(.Opened(tag.to_owned(), .Some(value.to_u64()))) } else { .None }
     }
+    if n.kind == "tabs" {
+        let .Some(tag) = first else { return .None }
+        return if value >= 0.0 && value.to_u64() < n.options.len() { .Some(.Tabbed(tag.to_owned(), value.to_u64())) } else { .None }
+    }
+    if n.kind == "stack" {
+        let pages = n.children.len() - 1
+        let tag = n.children[0].children[0].text.clone()
+        return if value >= 0.0 && value.to_u64() < pages { .Some(.Back(tag, value.to_u64())) } else { .None }
+    }
+    if n.kind == "sheet" || n.kind == "popover" {
+        return if n.children.is_empty() { .None } else { .Some(.Held(n.kind.clone(), tag.clone())) }
+    }
+    if n.kind == "alert" || n.kind == "confirm" {
+        return if n.on == .Some(true) { .Some(.Held(n.kind.clone(), tag.clone())) } else { .None }
+    }
+    if n.kind == "onRefresh" || n.kind == "onTap" || n.kind == "onDoubleTap" || n.kind == "onLongPress" || n.kind == "onSubmit" {
+        return .Some(.Held(n.kind.clone(), tag.clone()))
+    }
+    let key: Option<u64> = if ev.text == "7" { .Some(7) } else { .None }
+    if n.kind == "onDelete" {
+        let .Some(k) = key else { return .None }
+        return .Some(.Deleted(which.clone(), k))
+    }
+    if n.kind == "onMove" { return if ev.args.len() == 2 { .Some(.Moved(which.clone(), 1, 2)) } else { .None } }
+    if n.kind == "search" { return .Some(.Searched(which.clone(), ev.text.clone())) }
+    if n.kind == "selection" { return .Some(.Selected(which.clone(), key)) }
+    if n.kind == "onDrag" { return if ev.args.len() == 4 { .Some(.Dragged(which.clone(), drag_text(Drag { x: 1.0, y: 2.0, dx: 3.0, dy: 4.0, ended: on }))) } else { .None } }
+    if n.kind == "onHover" { return .Some(.Hovered(which.clone(), on)) }
+    if n.kind == "focused" { return .Some(.Focus(which.clone(), on)) }
     .None
 }
 
-/// Every node, in the order of the JSON.
-priv fn flatten(move n: Node, mut out: Vec<Node>) {
+/// A node, and the tag of the extras it is one of.
+priv struct Seen { node: Node, tag: str }
+
+/// Every node, in the order they are numbered.
+priv fn flatten(move n: Node, move tag: str, mut out: Vec<Seen>) {
+    let extras = std.mem.take(mut n.extras)
+    let own = ""
+    let at = out.len()
     let kids = std.mem.take(mut n.children)
-    out.push(move n)
-    for k in move kids { flatten(move k, mut out) }
+    // Kept for `expected`, which reads a stack's first page and whether a sheet has content.
+    let shallow = kids.clone()
+    out.push(Seen { node: move n, tag })
+    for k in move kids { flatten(move k, "", mut out) }
+    out[at].node.children = move shallow
+    // A view wrapped twice has two lots of extras, each after its own title.
+    for e in move extras {
+        if e.kind == "title" { own = e.text.clone() }
+        flatten(move e, own.clone(), mut out)
+    }
 }
 
-priv fn send(v: View<Sent>, id: u64, value: f64) -> Option<Sent> {
+priv fn send(v: View<Sent>, ev: Event) -> Option<Sent> {
     let at: u64 = 0
-    message<Sent>(move v.clone(), Event { id, text: "typed", value }, mut at)
+    message<Sent>(move v.clone(), ev, mut at)
+}
+
+/// Every shape of event Swift sends.
+priv fn shapes(id: u64) -> Vec<Event> {
+    let out: Vec<Event> = []
+    for value in [-1.0f64, 0.0, 1.0, 2.0] {
+        out.push(Event { id, text: "typed", value })
+    }
+    out.push(Event { id, text: "7", value: 0.0 })
+    out.push(Event { id, text: "", value: 0.0, args: [1.0, 2.0] })
+    out.push(Event { id, text: "", value: 1.0, args: [1.0, 2.0, 3.0, 4.0] })
+    out
 }
 
 test "every node of a random tree gets its own control's message" {
     let controls: u64 = 0
-    for start in 0u64..600 {
+    let kinds: Vec<str> = []
+    for start in 0u64..900 {
         let seed = start
         let serial: u64 = 0
-        let v = random(mut seed, 4, mut serial)
+        let v = random(mut seed, 3, mut serial)
         let at: u64 = 0
-        let nodes: Vec<Node> = []
-        flatten(to_node<Sent>(v, mut at), mut nodes)
+        let nodes: Vec<Seen> = []
+        flatten(to_node<Sent>(v, mut at), "", mut nodes)
         assert nodes.len() == at
         for i in 0..nodes.len() {
-            assert nodes[i].id == i
-            for value in [-1.0f64, 0.0, 1.0, 2.0] {
-                let want = expected(nodes[i], value)
+            assert nodes[i].node.id == i
+            for ev in shapes(i) {
+                let want = expected(nodes[i].node, nodes[i].tag, ev)
                 // A split without tabs still sends its cleared selection.
-                if nodes[i].kind == "split" && nodes[i].options.is_empty() && value < 0.0 { continue }
-                if want.is_some() { controls += 1 }
-                assert send(v, i, value) == want
+                if nodes[i].node.kind == "split" && nodes[i].node.options.is_empty() && ev.value < 0.0 { continue }
+                if want.is_some() {
+                    controls += 1
+                    if !kinds.contains(nodes[i].node.kind) { kinds.push(nodes[i].node.kind.clone()) }
+                }
+                assert send(v, ev) == want
             }
         }
-        assert send(v, nodes.len(), 0.0).is_none()
+        assert send(v, Event { id: nodes.len(), text: "", value: 0.0 }).is_none()
     }
-    // The generator must not have degenerated into bare labels.
+    // The generator must not have degenerated into bare labels, and every kind that sends was tried.
     assert controls > 1000
+    assert kinds.len() == 28
 }
 
 test "styles ride on their view, in order, without taking a number" {
@@ -167,7 +319,7 @@ test "styles ride on their view, in order, without taking a number" {
     let mods = n.children[0].mods
     assert mods.len() == 3 && mods[0].name == "padding" && mods[1].name == "background" && mods[2].name == "fill"
     assert mods[1].args.len() == 3 && mods[1].args[2] == 3.0
-    assert send(v, 2, 0.0) == .Some(.Press("b"))
+    assert send(v, Event { id: 2, text: "", value: 0.0 }) == .Some(.Press("b"))
 }
 
 test "empty fields stay out of the JSON" {
@@ -184,4 +336,22 @@ test "a number that isn't one doesn't reach Swift" {
     let at: u64 = 0
     let json = std.json.encode<Node>(to_node<Sent>(v, mut at))
     assert !json.contains("null") && !json.contains("NaN") && !json.contains("inf")
+}
+
+test "extras ride on their view too, numbered after what is in it" {
+    let v: View<Sent> = .Column([
+        .With(.Row([.Button("a", .Press("a"))]), [
+            .OnTap(.Held("onTap", "row")),
+            .Sheet(.Some(.Button("s", .Press("s"))), .Held("sheet", "x")),
+        ]),
+        .Button("b", .Press("b")),
+    ])
+    let at: u64 = 0
+    let n = to_node<Sent>(v, mut at)
+    let row = n.children[0]
+    assert row.kind == "row" && row.id == 1 && row.extras.len() == 2
+    assert row.extras[0].id == 3 && row.extras[1].id == 4 && row.extras[1].children[0].id == 5
+    assert n.children[1].id == 6 && at == 7
+    assert send(v, Event { id: 5, text: "", value: 0.0 }) == .Some(.Press("s"))
+    assert send(v, Event { id: 6, text: "", value: 0.0 }) == .Some(.Press("b"))
 }

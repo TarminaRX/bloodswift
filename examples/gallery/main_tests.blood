@@ -1,0 +1,89 @@
+namespace gallery
+
+/// The node of `kind` whose text is `text`, among children and extras.
+priv fn find(n: swiftui.Node, kind: str, text: str) -> Option<u64> {
+    if n.kind == kind && n.text == text { return .Some(n.id) }
+    for c in n.children {
+        if find(c, kind, text) is .Some(id) { return .Some(id) }
+    }
+    for c in n.extras {
+        if find(c, kind, text) is .Some(id) { return .Some(id) }
+    }
+    .None
+}
+
+/// Does what Swift would for an event on that node. False if there is no such node, or it sends nothing.
+priv fn send(mut s: State, kind: str, text: str, move typed: str, value: f64, move args: Vec<f64>) -> bool {
+    let at: u64 = 0
+    let .Some(id) = find(swiftui.to_node<Msg>(view(s), mut at), kind, text) else { return false }
+    let at: u64 = 0
+    let ev = swiftui.Event { id, text: typed, value, args }
+    let .Some(m) = swiftui.message<Msg>(view(s), ev, mut at) else { return false }
+    let cmds = swiftui.Cmds.new<Msg>()
+    update(mut s, move m, mut cmds)
+    true
+}
+
+priv fn click(mut s: State, label: str) -> bool { send(mut s, "button", label, "", 0.0, []) }
+
+test "closing a sheet with something typed asks first" {
+    let s = start()
+    s.tab = .Some(5)
+    assert click(mut s, "Sheet") && s.sheet
+    assert send(mut s, "sheet", "", "", 0.0, []) && !s.sheet
+
+    assert click(mut s, "Sheet")
+    assert send(mut s, "field", "", "Milk", 0.0, [])
+    assert send(mut s, "sheet", "", "", 0.0, [])
+    assert s.sheet && s.discard
+    assert click(mut s, "Keep editing") && s.sheet && !s.discard
+    assert send(mut s, "sheet", "", "", 0.0, [])
+    assert click(mut s, "Discard") && !s.sheet && !s.discard
+    // Nothing is shown any more, so there is nothing to close.
+    assert !send(mut s, "sheet", "", "", 0.0, [])
+}
+
+test "going back leaves as many pages as the system says" {
+    let s = start()
+    s.tab = .Some(6)
+    assert click(mut s, "Open the next page") && click(mut s, "Deeper") && click(mut s, "Deeper")
+    assert s.path.len() == 3
+    assert send(mut s, "stack", "", "", 2.0, []) && s.path.len() == 2
+    assert send(mut s, "stack", "", "", 0.0, []) && s.path.is_empty()
+}
+
+test "rows are reordered, deleted and searched" {
+    let s = start()
+    s.tab = .Some(4)
+    assert send(mut s, "onMove", "", "", 0.0, [0.0, 2.0])
+    assert s.entries[0].title == "Bread" && s.entries[2].title == "Apples"
+    assert send(mut s, "onDelete", "", "3", 0.0, [])
+    assert s.entries.len() == 2
+    assert send(mut s, "selection", "", "2", 0.0, []) && s.selected == .Some(2)
+    assert send(mut s, "search", "", "zzz", 0.0, []) && s.query == "zzz"
+    let at: u64 = 0
+    assert find(swiftui.to_node<Msg>(view(s), mut at), "empty", "No items").is_some()
+    // With a search on, the positions don't match the list, so a move changes nothing.
+    assert send(mut s, "search", "zzz", "a", 0.0, [])
+    assert send(mut s, "onMove", "", "", 0.0, [0.0, 1.0]) && s.entries[0].title == "Bread"
+}
+
+test "a dragged card stays where it is left" {
+    let s = start()
+    s.tab = .Some(9)
+    assert send(mut s, "onDrag", "", "", 0.0, [1.0, 1.0, 10.0, 5.0])
+    assert send(mut s, "onDrag", "", "", 1.0, [1.0, 1.0, 12.0, 6.0])
+    assert s.x == 12.0 && s.y == 6.0
+    assert send(mut s, "onDrag", "", "", 1.0, [1.0, 1.0, 3.0, 4.0])
+    assert s.x == 15.0 && s.y == 10.0
+}
+
+test "leaving one field for another moves the focus once" {
+    let s = start()
+    s.tab = .Some(3)
+    assert click(mut s, "Focus email") && s.focus == 1
+    // SwiftUI reports both, in either order.
+    update(mut s, .Focus(2, true), mut swiftui.Cmds.new<Msg>())
+    update(mut s, .Focus(1, false), mut swiftui.Cmds.new<Msg>())
+    assert s.focus == 2
+}

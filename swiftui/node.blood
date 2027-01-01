@@ -34,18 +34,21 @@ pub struct Node {
     mods: Vec<Mod> = []
     @std.Json(omit_empty)
     children: Vec<Node> = []
+    /// What a `.With` adds to this view, each a node of its own. See [[Extra]].
+    @std.Json(omit_empty)
+    extras: Vec<Node> = []
 }
 
-/// What Swift sends when the user touches node `id`.
+/// What Swift sends when the user touches node `id`. `args` holds what doesn't fit in one number.
 @derive(std.Json)
-pub struct Event { id: u64, text: str, value: f64 }
+pub struct Event { id: u64, text: str, value: f64, args: Vec<f64> = [] }
 
 /// JSON has no infinity or NaN, and Swift stops on what is written instead, so they become 0.
-priv fn finite(x: f64) -> f64 { if x - x == 0.0 { x } else { 0.0 } }
+fn finite(x: f64) -> f64 { if x - x == 0.0 { x } else { 0.0 } }
 
-priv fn node(id: u64, move kind: str) -> Node { Node { id, kind } }
+fn node(id: u64, move kind: str) -> Node { Node { id, kind } }
 
-priv fn labelled(id: u64, move kind: str, text: str) -> Node {
+fn labelled(id: u64, move kind: str, text: str) -> Node {
     let n = node(id, move kind)
     n.text = text.clone()
     n
@@ -64,15 +67,29 @@ priv fn ranged(id: u64, move kind: str, value: f64, range: Range) -> Node {
     n
 }
 
-priv fn parent<M>(id: u64, move kind: str, kids: Vec<View<M>>, mut next: u64) -> Node {
+fn parent<M>(id: u64, move kind: str, kids: Vec<View<M>>, mut next: u64) -> Node {
     let n = node(id, move kind)
     for k in kids { n.children.push(to_node<M>(k, mut next)) }
     n
 }
 
+priv fn tabbed(id: u64, move kind: str, tabs: Vec<Tab>) -> Node {
+    let n = node(id, move kind)
+    for t in tabs {
+        n.options.push(t.title.clone())
+        n.icons.push(t.icon.clone())
+    }
+    n
+}
+
 /// Numbers and flattens `v` for Swift. Call with `next` at 0. [[message]] repeats this walk.
 pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
-    // Styles are not nodes of their own: they ride on the view they wrap.
+    // Styles and extras ride on the view they wrap, so neither changes its place in the tree.
+    if v is .With(inner, extras) {
+        let n = to_node<M>(inner, mut next)
+        for e in extras { n.extras.push(extra_node<M>(e, mut next)) }
+        return n
+    }
     if v is .Styled(inner, styles) {
         let n = to_node<M>(inner, mut next)
         for s in styles { n.mods.push(modifier(s)) }
@@ -119,6 +136,22 @@ pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
             if done is .Some(f) { n.value = .Some(finite(f)) }
             n
         }
+        .Empty(icon, title, detail) => {
+            let n = input(id, move "empty", detail, title)
+            n.icon = icon.clone()
+            n
+        }
+        .Menu(label, items) => {
+            let n = parent<M>(id, move "menu", items, mut next)
+            n.text = label.clone()
+            n
+        }
+        .IconMenu(icon, label, items) => {
+            let n = parent<M>(id, move "menu", items, mut next)
+            n.text = label.clone()
+            n.icon = icon.clone()
+            n
+        }
         .Spacer => node(id, move "spacer")
         .Divider => node(id, move "divider")
         .Row(kids) => parent<M>(id, move "row", kids, mut next)
@@ -144,15 +177,24 @@ pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
             n
         }
         .Split(tabs, selected, _, detail) => {
-            let n = node(id, move "split")
-            for t in tabs {
-                n.options.push(t.title.clone())
-                n.icons.push(t.icon.clone())
-            }
+            let n = tabbed(id, move "split", tabs)
             if selected is .Some(i) { n.value = .Some(i.to_f64()) }
             n.children.push(to_node<M>(detail, mut next))
             n
         }
+        .Stack(root, pages, _) => {
+            let n = node(id, move "stack")
+            n.children.push(to_node<M>(root, mut next))
+            for page in pages { n.children.push(to_node<M>(page, mut next)) }
+            n
+        }
+        .Tabs(tabs, selected, _, page) => {
+            let n = tabbed(id, move "tabs", tabs)
+            n.value = .Some(selected.to_f64())
+            n.children.push(to_node<M>(page, mut next))
+            n
+        }
+        .With(_, _) => node(id, move "text") // handled above
         .Styled(_, _) => node(id, move "text") // handled above
     }
 }
