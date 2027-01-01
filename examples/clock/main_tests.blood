@@ -1,0 +1,92 @@
+/// Round trips through Swift, with no window.
+namespace clock
+
+/// The app after `settle`: runs the commands in `cmds` for at most `limit` ms.
+priv fn play(move state: State, move cmds: swiftui.Cmds<Msg>, limit: u64, mut left: u64) -> State needs { swiftui.Sys, Callbacks } {
+    let app = swiftui.open<State, Msg>(move state, move cmds)
+    left = swiftui.settle(app, Callbacks.call(), limit)
+    std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state
+}
+
+test "ticks re-arm until stopped" {
+    provide { swiftui.Sys, Callbacks } {
+        let state = start()
+        let cmds = swiftui.Cmds.new<Msg>()
+        update(mut state, .Start, mut cmds)
+        let left: u64 = 0
+        let after = play(move state, move cmds, 2500, mut left)
+        assert after.ticks == 2 && left == 1
+
+        let state = start()
+        let cmds = swiftui.Cmds.new<Msg>()
+        update(mut state, .Start, mut cmds)
+        update(mut state, .Stop, mut cmds)
+        let after = play(move state, move cmds, 5000, mut left)
+        assert after.ticks == 0 && left == 0
+    }
+}
+
+test "slow work runs in the background and reports back" {
+    provide { swiftui.Sys, Callbacks } {
+        let cmds = swiftui.Cmds.new<Msg>()
+        let _ = cmds.run(.CountUpTo(1000))
+        let state = start()
+        state.counting = true
+        let left: u64 = 0
+        let after = play(move state, move cmds, 10000, mut left)
+        assert !after.counting && after.primes == "168 primes below 60 million" && left == 0
+    }
+}
+
+/// Answers one request with `reply`.
+priv fn serve(listener: std.os.Fd, reply: str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let client = std.sys.Net.accept(listener)?
+    errdefer std.sys.Net.close_quiet(move client)
+    let request = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(client, mut request, 4096)?
+    std.sys.Net.send(client, std.bytes.of_str(reply))?
+    std.sys.Net.close_quiet(move client)
+}
+
+priv fn fetch(move address: str) -> str needs { swiftui.Sys, Callbacks } {
+    let state = start()
+    let cmds = swiftui.Cmds.new<Msg>()
+    state.address = address
+    update(mut state, .Fetch, mut cmds)
+    let left: u64 = 0
+    let after = play(move state, move cmds, 10000, mut left)
+    assert after.fetch == 0 && left == 0
+    after.page.clone()
+}
+
+test "a GET reports the status and body, or why it failed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, swiftui.Sys, Callbacks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        errdefer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        scope {
+            let server = fork { serve(listener, "HTTP/1.1 404 Not Found\r\nContent-Length: 6\r\nConnection: close\r\n\r\nnope \"")? }
+            assert fetch("http://127.0.0.1:$port/missing") == "HTTP 404, 6 bytes"
+            assert std.tasks.Task.join(move server).is_ok()
+        }
+        std.sys.Net.close_quiet(move listener)
+
+        // Nothing listens there any more, so the connection is refused.
+        assert fetch("http://127.0.0.1:$port/").starts_with("Failed: ")
+        assert fetch("not a url").starts_with("Failed: not an http or https address")
+    }
+}
+
+test "a newer fetch replaces the one in flight" {
+    provide { swiftui.Sys, Callbacks } {
+        let state = start()
+        let cmds = swiftui.Cmds.new<Msg>()
+        state.address = "first"
+        update(mut state, .Fetch, mut cmds)
+        state.address = "second"
+        update(mut state, .Fetch, mut cmds)
+        let left: u64 = 0
+        let after = play(move state, move cmds, 10000, mut left)
+        assert after.page == "Failed: not an http or https address: second" && left == 0
+    }
+}

@@ -1,0 +1,102 @@
+/// Commands: what `update` asks to happen later, each ending in a message.
+namespace swiftui
+
+/// How a [[Cmds.get]] ended.
+pub enum Response {
+    /// The server answered, whatever the status.
+    Reply { status: u64, body: str }
+    /// No answer, such as a refused connection or a bad address.
+    Failed(str)
+}
+
+/// The code behind an app's commands, implemented by its message type. Blood can't keep a function
+/// in a box, so a command stores a message and these say what to do with it. An app that uses
+/// neither writes `impl swiftui.Effects for Msg {}`.
+pub trait Effects {
+    /// The slow work of [[Cmds.run]]: takes the request, returns the result. Runs on a background
+    /// thread with nothing but the message, so it can't touch app state.
+    fn perform(move msg: Self) -> Self from { msg } { msg }
+
+    /// The message to send when a [[Cmds.get]] ends. `tag` is the one given to `get`.
+    fn receive(move tag: Self, move response: Response) -> Self from { tag } { tag }
+}
+
+/// One thing for Swift to do. It holds no message: Swift only sees ids.
+@derive(std.Json)
+pub struct Request { id: u64, kind: str, ms: u64, url: str, job: u64 }
+
+/// What Swift sends when command `id` finishes.
+@derive(std.Json)
+pub struct Delivery { id: u64, job: u64, status: u64, body: str, error: str }
+
+enum Waiting<M> {
+    Timer(M)
+    Get(M)
+    Job
+}
+
+/// An app's commands: those not yet given to Swift, and those still to finish. Ids start at 1 and
+/// are never reused, so 0 can stand for "none".
+pub struct Cmds<M> { priv last: u64, priv requests: Vec<Request>, priv waiting: Map<u64, Waiting<M>> }
+
+pub fn Cmds.new<M>() -> Cmds<M> {
+    Cmds { last: 0, requests: [], waiting: Map.new<u64, Waiting<M>>() }
+}
+
+priv fn Cmds.add<M>(mut c: Cmds<M>, move kind: str, ms: u64, move url: str, job: u64, move waiting: Waiting<M>) -> u64 {
+    c.last += 1
+    c.requests.push(Request { id: c.last, kind, ms, url, job })
+    c.waiting.insert(c.last, move waiting)
+    c.last
+}
+
+/// Sends `msg` to `update` once, `ms` milliseconds from now. Ask again from there to repeat.
+pub fn Cmds.after<M>(mut c: Cmds<M>, ms: u64, move msg: M) -> u64 {
+    c.add(move "after", ms, move "", 0, .Timer(move msg))
+}
+
+/// Runs [[Effects.perform]] on `msg` off the main thread and sends what it returns.
+pub fn Cmds.run<M: std.Portable + std.Storable>(mut c: Cmds<M>, move msg: M) -> u64 {
+    let job = std.hot.box_new_shared<M>(move msg)
+    c.add(move "run", 0, move "", job, .Job)
+}
+
+/// GETs an http or https `url` and sends [[Effects.receive]] of `tag` and the response.
+pub fn Cmds.get<M>(mut c: Cmds<M>, url: str, move tag: M) -> u64 {
+    c.add(move "get", 0, url.clone(), 0, .Get(move tag))
+}
+
+/// Forgets command `id`, so its message never arrives, even one already on its way. A timer or
+/// request is also stopped; a running `perform` can't be, and finishes unheard.
+/// Does nothing if `id` has finished.
+pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
+    if c.waiting.remove(id) is .Some(_) {
+        c.requests.push(Request { id, kind: "cancel", ms: 0, url: "", job: 0 })
+    }
+}
+
+/// Hands over the requests made since the last call.
+pub fn Cmds.take_requests<M>(mut c: Cmds<M>) -> Vec<Request> {
+    let out: Vec<Request> = []
+    std.mem.swap(mut out, mut c.requests)
+    out
+}
+
+/// The message a finished command sends, or none if it was cancelled.
+pub fn Cmds.deliver<M: Effects + std.Portable + std.Storable>(mut c: Cmds<M>, d: Delivery) -> Option<M> {
+    // A job's result is taken out of its box even when nobody wants it, which frees it.
+    let result: Option<M> = if d.job == 0 { .None } else { .Some(std.hot.box_into_inner<M>(d.job)) }
+    let .Some(waiting) = c.waiting.remove(d.id) else { return .None }
+    match move waiting {
+        .Timer(msg) => .Some(msg)
+        .Job => result
+        .Get(tag) => {
+            let response: Response = if d.error.is_empty() {
+                .Reply { status: d.status, body: d.body.clone() }
+            } else {
+                .Failed(d.error.clone())
+            }
+            .Some(Effects.receive<M>(move tag, move response))
+        }
+    }
+}

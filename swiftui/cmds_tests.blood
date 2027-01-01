@@ -1,0 +1,93 @@
+namespace swiftui
+
+enum Probe {
+    Ring
+    Twice(u64)
+    Page
+    Status(u64)
+    Failed(str)
+}
+
+impl Effects for Probe {
+    fn perform(move msg: Probe) -> Probe {
+        match move msg {
+            .Twice(n) => .Twice(n * 2)
+            other => other
+        }
+    }
+
+    fn receive(move tag: Probe, move response: Response) -> Probe {
+        match move response {
+            .Reply { status, body: _ } => .Status(status)
+            .Failed(why) => .Failed(why)
+        }
+    }
+}
+
+priv fn done(id: u64) -> Delivery { Delivery { id, job: 0, status: 0, body: "", error: "" } }
+
+/// What Swift does for a "run" request, without the thread.
+priv fn work(job: u64) -> u64 {
+    std.hot.box_new_shared<Probe>(Effects.perform<Probe>(std.hot.box_into_inner<Probe>(job)))
+}
+
+test "a timer delivers its message once" {
+    let c = Cmds.new<Probe>()
+    let first = c.after(5, .Ring)
+    let second = c.after(9, .Ring)
+    assert first == 1 && second == 2
+    let requests = c.take_requests()
+    assert requests.len() == 2 && requests[0].kind == "after" && requests[1].ms == 9
+    assert c.take_requests().is_empty()
+    assert c.deliver(done(second)) is .Some(.Ring)
+    assert c.deliver(done(second)).is_none()
+    assert c.deliver(done(99)).is_none()
+}
+
+test "a cancelled timer stays silent and tells Swift to stop it" {
+    let c = Cmds.new<Probe>()
+    let id = c.after(5, .Ring)
+    let _ = c.take_requests()
+    c.cancel(id)
+    let requests = c.take_requests()
+    assert requests.len() == 1 && requests[0].kind == "cancel" && requests[0].id == id
+    assert c.deliver(done(id)).is_none()
+    // Cancelling what has finished, or never was, asks for nothing.
+    c.cancel(id)
+    c.cancel(0)
+    assert c.take_requests().is_empty()
+}
+
+test "a job's result comes back, unless it was cancelled" {
+    let c = Cmds.new<Probe>()
+    let id = c.run(.Twice(21))
+    let requests = c.take_requests()
+    assert requests[0].kind == "run"
+    let d = done(id)
+    d.job = work(requests[0].job)
+    assert c.deliver(d) is .Some(.Twice(42))
+
+    let id = c.run(.Twice(1))
+    let requests = c.take_requests()
+    c.cancel(id)
+    let d = done(id)
+    d.job = work(requests[0].job)
+    let result = d.job
+    assert c.deliver(d).is_none()
+    // The unwanted result was freed.
+    assert std.hot.try_box_into_inner<Probe>(result).is_none()
+}
+
+test "a response goes through receive" {
+    let c = Cmds.new<Probe>()
+    let id = c.get("http://example.invalid/", .Page)
+    assert c.take_requests()[0].url == "http://example.invalid/"
+    let d = done(id)
+    d.status = 404
+    assert c.deliver(d) is .Some(.Status(404))
+
+    let id = c.get("nowhere", .Page)
+    let d = done(id)
+    d.error = "no such place"
+    assert c.deliver(d) is .Some(.Failed("no such place"))
+}

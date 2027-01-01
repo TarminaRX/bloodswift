@@ -3,9 +3,11 @@ import SwiftUI
 import AppKit
 #endif
 
-// Blood passes these two functions in. Both run on the main thread.
-typealias EventFn = @Sendable @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> UInt64
-typealias ViewFn = @Sendable @convention(c) (UInt64, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
+// Blood passes this one function in. Everything but `work` must run on the main thread.
+typealias CallFn = @Sendable @convention(c) (UInt64, UInt64, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
+
+/// Mirrors the `op` cases of `handle` in `app.blood`.
+enum Op: UInt64 { case view, event, commands, deliver, work }
 
 /// Mirrors `Event` in `view.blood`.
 struct Event: Encodable {
@@ -19,35 +21,66 @@ struct Event: Encodable {
 final class Store {
     private(set) var root: Node
     @ObservationIgnored private let app: UInt64
-    @ObservationIgnored private let event: EventFn
-    @ObservationIgnored private let view: ViewFn
+    @ObservationIgnored private let call: CallFn
     @ObservationIgnored private var buffer = [UInt8](repeating: 0, count: 4096)
+    @ObservationIgnored private var inbox: [(Op, Data)] = []
+    @ObservationIgnored private var busy = false
+    @ObservationIgnored let commands = Commands()
 
-    init(app: UInt64, event: EventFn, view: ViewFn) {
+    init(app: UInt64, call: CallFn) {
         self.app = app
-        self.event = event
-        self.view = view
+        self.call = call
         root = Node(id: 0, key: 0, kind: "text", text: "", prompt: "", on: false, value: 0, children: [])
+        commands.store = self
         refresh()
+        collect()
     }
 
-    func send(_ e: Event) {
-        let json = try! JSONEncoder().encode(e)
-        _ = json.withUnsafeBytes { event(app, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-        refresh()
+    func send(_ e: Event) { post(.event, e) }
+
+    /// Gives Blood an event or a finished command. One that arrives while Blood is busy, say from a
+    /// dialog `update` opened, waits its turn: Blood traps on a second borrow of the app.
+    func post(_ op: Op, _ value: some Encodable) {
+        inbox.append((op, try! JSONEncoder().encode(value)))
+        if busy { return }
+        busy = true
+        defer { busy = false }
+        while !inbox.isEmpty {
+            var (op, json) = inbox.removeFirst()
+            _ = json.withUnsafeMutableBytes { call(app, op.rawValue, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+            collect()
+            refresh()
+        }
+    }
+
+    /// Runs `perform` for one job on a background thread, then hands back the id of its result.
+    func work(id: UInt64, job: UInt64) {
+        let call = call
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = call(job, Op.work.rawValue, nil, 0)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self.commands.finish(Delivery(id: id, job: result)) }
+            }
+        }
+    }
+
+    private func collect() {
+        let length = fill(.commands)
+        if length > 0 { commands.start(try! JSONDecoder().decode([Request].self, from: Data(buffer[..<length]))) }
     }
 
     private func refresh() {
-        var length = fill()
-        if length > buffer.count {
-            buffer = [UInt8](repeating: 0, count: length * 2)
-            length = fill()
-        }
+        let length = fill(.view)
         root = try! JSONDecoder().decode(Node.self, from: Data(buffer[..<length]))
     }
 
-    private func fill() -> Int {
-        buffer.withUnsafeMutableBufferPointer { Int(view(app, $0.baseAddress, $0.count)) }
+    /// Reads from Blood into `buffer`, growing it until the answer fits.
+    private func fill(_ op: Op) -> Int {
+        while true {
+            let length = buffer.withUnsafeMutableBufferPointer { Int(call(app, op.rawValue, $0.baseAddress, $0.count)) }
+            if length <= buffer.count { return length }
+            buffer = [UInt8](repeating: 0, count: length * 2)
+        }
     }
 }
 
@@ -67,11 +100,11 @@ struct BloodApp: App {
 }
 
 @_cdecl("bloodswift_ui_run")
-func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ event: EventFn, _ view: ViewFn) {
+func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ call: CallFn) {
     let name = String(decoding: UnsafeBufferPointer(start: name, count: nameLength), as: UTF8.self)
     MainActor.assumeIsolated {
         title = name
-        store = Store(app: app, event: event, view: view)
+        store = Store(app: app, call: call)
         #if os(macOS)
         NSApplication.shared.setActivationPolicy(.regular)
         #endif
@@ -82,12 +115,28 @@ func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ app: UInt64, _ even
 /// Test hook: sends `count` slider events through the full event, view and decode path.
 /// Returns the average nanoseconds per round trip.
 @_cdecl("bloodswift_ui_bench")
-func bench(_ app: UInt64, _ event: EventFn, _ view: ViewFn, _ node: UInt64, _ count: UInt64) -> UInt64 {
+func bench(_ app: UInt64, _ call: CallFn, _ node: UInt64, _ count: UInt64) -> UInt64 {
     MainActor.assumeIsolated {
-        let store = Store(app: app, event: event, view: view)
+        let store = Store(app: app, call: call)
         let began = ContinuousClock.now
         for i in 0..<count { store.send(Event(id: node, value: Double(10 + i % 20))) }
         let spent = ContinuousClock.now - began
         return UInt64(spent / .nanoseconds(1)) / count
+    }
+}
+
+/// Test hook: runs the main loop, without a window, until no command is left or `limit`
+/// milliseconds pass. Returns how many were left.
+@_cdecl("bloodswift_ui_settle")
+func settle(_ app: UInt64, _ call: CallFn, _ limit: UInt64) -> UInt64 {
+    MainActor.assumeIsolated {
+        let store = Store(app: app, call: call)
+        let deadline = ContinuousClock.now + .milliseconds(limit)
+        while store.commands.count > 0 && ContinuousClock.now < deadline {
+            _ = RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        let left = store.commands.count
+        store.commands.stop()
+        return UInt64(left)
     }
 }

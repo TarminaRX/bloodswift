@@ -1,8 +1,9 @@
 namespace todo
 
 priv fn add(mut s: State, move title: str) {
-    update(mut s, .Draft(title))
-    update(mut s, .Add)
+    let cmds = swiftui.Cmds.new<Msg>()
+    update(mut s, .Draft(title), mut cmds)
+    update(mut s, .Add, mut cmds)
 }
 
 /// The node with `text`, depth first.
@@ -19,7 +20,10 @@ priv fn tree(s: State) -> swiftui.Node {
     swiftui.to_node<Msg>(view(s), mut at)
 }
 
-priv fn send(mut s: State, ev: swiftui.Event) -> bool { swiftui.dispatch<State, Msg>(mut s, ev, view, update) }
+priv fn send(mut s: State, ev: swiftui.Event) -> bool {
+    let cmds = swiftui.Cmds.new<Msg>()
+    swiftui.dispatch<State, Msg>(mut s, mut cmds, ev, view, update)
+}
 
 priv fn click(mut s: State, label: str) -> bool {
     let .Some(id) = find(tree(s), label) else { return false }
@@ -60,13 +64,13 @@ test "Swift round trips reach Blood state at 0 and 500 tasks" {
         for i in 0..size { add(mut s, move "task $i") }
         let at = tree(s)
         let slider = at.children[3].children[1].id
-        let app = std.hot.box_new<State>(move s)
+        let app = swiftui.open<State, Msg>(move s, swiftui.Cmds.new<Msg>())
         provide { std.sys.Host, swiftui.Sys, Callbacks } {
-            let ns = swiftui.bench(app, Callbacks.event(), Callbacks.view(), slider, 200)
+            let ns = swiftui.bench(app, Callbacks.call(), slider, 200)
             std.sys.Stdio.eprintln("$size tasks: ${ns / 1000} us per event")
         }
         // The last event of 200 carries 10 + 199 % 20.
-        let after = std.hot.box_into_inner<State>(app)
+        let after = std.hot.box_into_inner<swiftui.App<State, Msg>>(app).state
         assert after.size == 29.0
         assert after.tasks.len() == size
     }
