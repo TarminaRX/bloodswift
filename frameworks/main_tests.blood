@@ -1,0 +1,28 @@
+namespace bloodswift
+
+test "Foundation reports a plausible machine" {
+    provide { Apple, objc.Runtime, objc.DarwinAutoreleasePool } {
+        let (cores, memory) = cpu_and_memory()
+        assert cores > 0 && memory > 1073741824
+    }
+}
+
+test "Metal device lookup survives repeated retain and release" {
+    provide { Apple, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+        let first = gpu_name()
+        for _ in 0..1000 { assert gpu_name() == first }
+    }
+}
+
+test "vDSP sums floats" {
+    provide { Accelerate } {
+        assert sum([1.5, 2.5, 3.0]) == 7.0
+    }
+}
+
+test "CryptoKit matches the published SHA-256 vectors" {
+    provide { SwiftBridge } {
+        assert sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert sha256_hex(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}

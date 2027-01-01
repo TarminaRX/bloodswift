@@ -1,0 +1,14 @@
+/// SwiftUI from Blood: Blood owns the state and describes the view, Swift renders it.
+Package {
+    name: "todo"
+    entry: "todo.main"
+    ffi: Ffi {
+        symbols: ["bloodswift_ui_*"]
+        macos: Link {
+            frameworks: ["SwiftUI", "AppKit"]
+            lib_dirs: ["lib"]
+            libs: ["BloodSwiftUI"]
+            ld_flags: ["-L/usr/lib/swift"]
+        }
+    }
+}

@@ -1,0 +1,25 @@
+/// Proof of concept: Apple frameworks from Blood, by the three routes rswift uses.
+Package {
+    name: "bloodswift"
+    entry: "bloodswift.main"
+    deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
+    ffi: Ffi {
+        symbols: [
+            "NSProcessInfo",
+            "processInfo",
+            "processorCount",
+            "physicalMemory",
+            "name",
+            "UTF8String",
+            "MTLCreateSystemDefaultDevice",
+            "vDSP_sve",
+            "bloodswift_*",
+        ]
+        macos: Link {
+            frameworks: ["Foundation", "Metal", "Accelerate"]
+            lib_dirs: ["lib"]
+            libs: ["BloodSwiftBridge"]
+            ld_flags: ["-L/usr/lib/swift"]
+        }
+    }
+}

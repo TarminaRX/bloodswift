@@ -1,0 +1,115 @@
+/// A small view tree, the JSON Swift draws it from, and the way back from a UI event to a message.
+namespace todo
+
+/// What the app wants on screen. `M` is the app's own message type.
+pub enum View<M> {
+    Text(str)
+    Button(str, M)
+    Toggle(str, bool, M)
+    Field(str, str, fn(move str) -> M)
+    Slider(f64, fn(f64) -> M)
+    Row(Vec<View<M>>)
+    Column(Vec<View<M>>)
+    /// Children with stable keys, so SwiftUI can tell a moved row from a new one.
+    List(Vec<Item<M>>)
+}
+
+pub struct Item<M> { key: u64, view: View<M> }
+
+/// One node as Swift reads it. `id` is the node's place in a depth-first walk.
+@derive(std.Json)
+pub struct Node { id: u64, key: u64, kind: str, text: str, prompt: str, on: bool, value: f64, children: Vec<Node> }
+
+/// What Swift sends when the user touches node `id`.
+@derive(std.Json)
+pub struct Event { id: u64, text: str, value: f64 }
+
+priv fn node(id: u64, move kind: str) -> Node {
+    Node { id, key: id, kind, text: "", prompt: "", on: false, value: 0.0, children: [] }
+}
+
+/// Numbers and flattens `v` for Swift.
+pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
+    let id = next
+    next += 1
+    match v {
+        .Text(s) => {
+            let n = node(id, move "text")
+            n.text = s.clone()
+            n
+        }
+        .Button(label, _) => {
+            let n = node(id, move "button")
+            n.text = label.clone()
+            n
+        }
+        .Toggle(label, on, _) => {
+            let n = node(id, move "toggle")
+            n.text = label.clone()
+            n.on = on
+            n
+        }
+        .Field(prompt, text, _) => {
+            let n = node(id, move "field")
+            n.prompt = prompt.clone()
+            n.text = text.clone()
+            n
+        }
+        .Slider(value, _) => {
+            let n = node(id, move "slider")
+            n.value = value
+            n
+        }
+        .Row(kids) => {
+            let n = node(id, move "row")
+            for k in kids { n.children.push(to_node<M>(k, mut next)) }
+            n
+        }
+        .Column(kids) => {
+            let n = node(id, move "column")
+            for k in kids { n.children.push(to_node<M>(k, mut next)) }
+            n
+        }
+        .List(items) => {
+            let n = node(id, move "list")
+            for item in items {
+                let child = to_node<M>(item.view, mut next)
+                child.key = item.key
+                n.children.push(move child)
+            }
+            n
+        }
+    }
+}
+
+/// The message node `ev.id` sends, found by the same walk as [[to_node]]. Consumes the view, so the
+/// message moves out without a copy.
+pub fn message<M>(move v: View<M>, ev: Event, mut next: u64) -> Option<M> {
+    let here = next == ev.id
+    next += 1
+    match move v {
+        .Text(_) => .None
+        .Button(_, m) => if here { .Some(m) } else { .None }
+        .Toggle(_, _, m) => if here { .Some(m) } else { .None }
+        .Field(_, _, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
+        .Slider(_, f) => if here { .Some(f(ev.value)) } else { .None }
+        .Row(kids) => first<M>(move kids, ev, mut next)
+        .Column(kids) => first<M>(move kids, ev, mut next)
+        .List(items) => {
+            let kids: Vec<View<M>> = []
+            for item in move items {
+                let Item { key: _, view } = item
+                kids.push(move view)
+            }
+            first<M>(move kids, ev, mut next)
+        }
+    }
+}
+
+priv fn first<M>(move kids: Vec<View<M>>, ev: Event, mut next: u64) -> Option<M> {
+    let found: Option<M> = .None
+    for k in move kids {
+        if found.is_none() { found = message<M>(move k, ev, mut next) }
+    }
+    found
+}

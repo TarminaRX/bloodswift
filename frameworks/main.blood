@@ -1,0 +1,71 @@
+namespace bloodswift
+
+@derive(Copy)
+pub struct ProcessInfo {}
+
+/// Route 1: Objective-C classes, called directly.
+priv extern service Apple {
+    @objc_class("NSProcessInfo") fn process_info_class() -> objc.ObjcClass
+    @objc("processInfo") fn process_info(cls: objc.ObjcClass) -> objc.Id<ProcessInfo>
+    @objc("processorCount") fn processor_count(p: objc.Id<ProcessInfo>) -> u64
+    @objc("physicalMemory") fn physical_memory(p: objc.Id<ProcessInfo>) -> u64
+    fn default_device() -> Option<objc.Retained<objc.MtlDevice>> = "MTLCreateSystemDefaultDevice"
+    @objc("name") fn device_name(d: objc.Id<objc.MtlDevice>) -> objc.Id<objc.NsString>
+    @objc("UTF8String") fn utf8(s: objc.Id<objc.NsString>) -> Option<str>
+}
+
+/// Route 2: plain C functions.
+priv extern service Accelerate {
+    fn sve(@ptr a: [f32], stride: i64, mut out: f32, n: u64) = "vDSP_sve"
+}
+
+/// Route 3: Swift-only frameworks, through the shim in `swift/Bridge.swift`.
+priv extern service SwiftBridge {
+    fn sha256(data: [u8], mut out: [u8]) -> i32 = "bloodswift_sha256"
+}
+
+fn sum(xs: [f32]) -> f32 needs { Accelerate } {
+    let out: f32 = 0.0
+    Accelerate.sve(xs, 1, mut out, xs.len())
+    out
+}
+
+fn sha256_hex(data: [u8]) -> str needs { SwiftBridge } {
+    let digest: Vec<u8> = Vec.filled(32, 0)
+    let ok = SwiftBridge.sha256(data, mut digest)
+    assert ok == 1
+    std.enc.hex_str(digest)
+}
+
+fn cpu_and_memory() -> (u64, u64) needs { Apple, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let p = Apple.process_info(Apple.process_info_class())
+        defer objc.end_autoreleased(move p)
+        (Apple.processor_count(p), Apple.physical_memory(p))
+    }
+}
+
+fn gpu_name() -> Option<str> needs { Apple, objc.AutoreleasePool, objc.ObjcArc } {
+    let .Some(device) = Apple.default_device() else { return .None }
+    defer objc.release(move device)
+    objc.with_autorelease_pool() {
+        objc.with_id(device) { d =>
+            let name = Apple.device_name(d)
+            defer objc.end_autoreleased(move name)
+            Apple.utf8(name)
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } {
+    provide {
+        Apple, Accelerate, SwiftBridge,
+        objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool,
+    } {
+        let (cores, memory) = cpu_and_memory()
+        std.sys.Stdio.eprintln("Foundation (Obj-C): ${cores} cores, ${memory / 1073741824} GB")
+        std.sys.Stdio.eprintln("Metal (Obj-C):      ${gpu_name() ?? "no GPU"}")
+        std.sys.Stdio.eprintln("Accelerate (C):     sum = ${sum([1.5, 2.5, 3.0])}")
+        std.sys.Stdio.eprintln("CryptoKit (Swift):  sha256(abc) = ${sha256_hex(b"abc")}")
+    }
+}

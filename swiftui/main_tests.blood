@@ -1,0 +1,76 @@
+namespace todo
+
+priv extern service Bench {
+    /// Sends `count` slider events from Swift; returns average nanoseconds per round trip.
+    fn bench(app: u64, event: std.ffi.CFn<fn(u64, [u8]) -> u64>, view: std.ffi.CFn<fn(u64, mut [u8]) -> u64>, node: u64, count: u64) -> u64 = "bloodswift_ui_bench"
+}
+
+priv fn add(mut s: State, move title: str) {
+    update(mut s, .Draft(title))
+    update(mut s, .Add)
+}
+
+/// The node with `text`, depth first.
+priv fn find(n: Node, text: str) -> Option<u64> {
+    if n.text == text { return .Some(n.id) }
+    for c in n.children {
+        if find(c, text) is .Some(id) { return .Some(id) }
+    }
+    .None
+}
+
+priv fn tree(s: State) -> Node {
+    let at: u64 = 0
+    to_node<Msg>(view(s), mut at)
+}
+
+priv fn click(mut s: State, label: str) -> bool {
+    let .Some(id) = find(tree(s), label) else { return false }
+    dispatch(mut s, Event { id, text: "", value: 0.0 })
+}
+
+test "typing and adding makes a task and clears the field" {
+    let s = start()
+    assert dispatch(mut s, Event { id: 3, text: "  Buy milk ", value: 0.0 })
+    assert s.draft == "  Buy milk "
+    assert click(mut s, "Add")
+    assert s.tasks.len() == 1 && s.tasks[0].title == "Buy milk" && s.draft == ""
+    assert click(mut s, "Add")
+    assert s.tasks.len() == 1
+}
+
+test "buttons in a list act on their own row" {
+    let s = start()
+    add(mut s, move "a")
+    add(mut s, move "b")
+    add(mut s, move "c")
+    assert click(mut s, "b")
+    assert !s.tasks[0].done && s.tasks[1].done && !s.tasks[2].done
+    assert click(mut s, "Delete a")
+    assert s.tasks.len() == 2 && s.tasks[0].title == "b" && s.tasks[1].title == "c"
+    assert find(tree(s), "1 left of 2").is_some()
+}
+
+test "an event for a label or a missing node does nothing" {
+    let s = start()
+    assert !dispatch(mut s, Event { id: 1, text: "x", value: 1.0 })
+    assert !dispatch(mut s, Event { id: 999, text: "x", value: 1.0 })
+}
+
+test "Swift round trips reach Blood state at 0 and 500 tasks" {
+    for size in [0u64, 500] {
+        let s = start()
+        for i in 0..size { add(mut s, move "task $i") }
+        let at = tree(s)
+        let slider = at.children[3].children[1].id
+        let app = std.hot.box_new<State>(move s)
+        provide { std.sys.Host, SwiftUI, Bench } {
+            let ns = Bench.bench(app, SwiftUI.event_fn(), SwiftUI.view_fn(), slider, 200)
+            std.sys.Stdio.eprintln("$size tasks: ${ns / 1000} us per event")
+        }
+        // The last event of 200 carries 10 + 199 % 20.
+        let after = std.hot.box_into_inner<State>(app)
+        assert after.size == 29.0
+        assert after.tasks.len() == size
+    }
+}
