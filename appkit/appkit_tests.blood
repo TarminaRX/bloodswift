@@ -1,0 +1,81 @@
+/// Nothing here shows a window, opens anything or touches the user's clipboard.
+namespace appkit
+
+test "text survives a private pasteboard, and each write is counted" {
+    provide { Live } {
+        let board = Pasteboard.unique()
+        defer board.release_globally()
+        assert board.read() is .None
+        for text in ["", "plain", "héllo 👋 日本\nsecond line"] {
+            let before = board.change_count()
+            assert board.write(text)
+            assert board.change_count() > before
+            assert (board.read() ?? "nothing") == text
+        }
+    }
+}
+
+test "pasteboards with the same name share their contents" {
+    provide { Live } {
+        let first = Pasteboard.unique()
+        defer first.release_globally()
+        let .Named(name) = first else { assert false; return }
+        assert first.write("shared")
+        assert (Pasteboard.Named(name.clone()).read() ?? "") == "shared"
+    }
+}
+
+test "screens have believable sizes" {
+    provide { Live } {
+        let found = screens()?
+        assert !found.is_empty()
+        for s in found {
+            assert !s.name.is_empty() && s.scale >= 1.0
+            assert s.visible_frame.size.width > 0.0 && s.visible_frame.size.width <= s.frame.size.width
+            assert s.visible_frame.size.height > 0.0 && s.visible_frame.size.height <= s.frame.size.height
+        }
+    }
+}
+
+test "the Dock badge is kept and cleared" {
+    provide { Live } {
+        set_dock_badge("7")?
+        assert dock_badge()? == "7"
+        set_dock_badge("")?
+        assert dock_badge()? == ""
+    }
+}
+
+test "Finder is installed and running" {
+    provide { Live } {
+        assert (app_path("com.apple.finder") ?? "") == "/System/Library/CoreServices/Finder.app"
+        assert app_path("invalid.no.such.app") is .None
+        assert running_apps().contains("Finder")
+    }
+}
+
+test "nothing is opened for a missing file or a URL without a scheme" {
+    provide { Live } {
+        assert !open_url("") && !open_url("no scheme here") && !open_url("https://a\0b")
+        assert !reveal_in_finder("") && !reveal_in_finder("/no/such/file")
+    }
+}
+
+priv fn type_count(extensions: Vec<str>) -> u64 needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } fails { BadExtension } {
+    objc.with_autorelease_pool() {
+        let types = content_types(extensions)?
+        defer objc.end_autoreleased(move types)
+        Sys.count(types)
+    }
+}
+
+test "extensions become content types, and malformed ones are named" {
+    provide { Live } {
+        assert type_count([])? == 0
+        assert type_count(["png", "txt", "made-up-kind"])? == 3
+        for bad in ["", ".png", "tar.gz", "a/b"] {
+            let named = try { let _ = type_count(["txt", bad.clone()])?; "" } catch { BadExtension { extension } => extension }
+            assert named == bad
+        }
+    }
+}

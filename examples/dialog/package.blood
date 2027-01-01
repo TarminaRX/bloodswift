@@ -1,0 +1,7 @@
+/// A SwiftUI app that calls AppKit from `update`.
+Package {
+    name: "dialog"
+    entry: "dialog.main"
+    deps: [Dep { name: "swiftui", allow_ffi: true }, Dep { name: "appkit", allow_ffi: true }]
+    ffi: Ffi { symbols: ["dialog_*"] }
+}

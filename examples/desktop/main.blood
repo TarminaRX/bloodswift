@@ -1,0 +1,96 @@
+/// One command per `appkit` feature. Run without arguments for the list.
+namespace desktop
+
+priv const USAGE: str = r#"usage: desktop COMMAND
+  info                   screens, appearance and running apps
+  app BUNDLE_ID          where an app is installed
+  copy TEXT [NAME]       put text on the clipboard, or on the pasteboard NAME
+  paste [NAME]           read it back
+  alert                  show an alert and say which button was clicked
+  open [EXTENSION...]    choose one file
+  open-many [EXTENSION...]
+  open-dir               choose folders
+  save NAME [EXTENSION...]
+  url URL                open a URL
+  reveal PATH            show a file in Finder
+  badge TEXT             badge the Dock icon until you press Return"#
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(line) }
+
+priv fn pasteboard(args: Vec<str>, at: u64) -> appkit.Pasteboard {
+    if args.len() > at { .Named(args[at].clone()) } else { .General }
+}
+
+priv fn rest(args: Vec<str>, from: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in from..args.len() { out.push(args[i].clone()) }
+    out
+}
+
+priv fn print_paths(move chosen: Option<Vec<str>>) needs { std.sys.Stdio } {
+    let .Some(paths) = move chosen else { say("cancelled"); return }
+    for p in paths { say(p) }
+}
+
+priv fn info() needs { std.sys.Stdio, appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.MainThread } fails { objc.OffMainThread } {
+    for s in appkit.screens()? {
+        let f = s.frame
+        let v = s.visible_frame
+        say("screen:  ${s.name}, ${f.size.width}x${f.size.height} at ${f.origin.x},${f.origin.y}, visible ${v.size.width}x${v.size.height} at ${v.origin.x},${v.origin.y}, scale ${s.scale}")
+    }
+    say("dark:    ${appkit.is_dark()?}")
+    say("running: ${std.text.join(appkit.running_apps(), ", ")}")
+}
+
+priv fn run(args: Vec<str>) needs { std.sys.Stdio, appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread, appkit.BadExtension, std.sys.IoError } {
+    let command = if args.is_empty() { "" } else { args[0].clone() }
+    let has_value = args.len() > 1
+    match command {
+        "info" => info()?
+        "app" if has_value => say(appkit.app_path(args[1]) ?? "not installed")
+        "copy" if has_value => say(if pasteboard(args, 2).write(args[1]) { "copied" } else { "refused" })
+        "paste" => say(pasteboard(args, 1).read() ?? "no text")
+        "alert" => {
+            appkit.activate()?
+            let buttons: Vec<str> = ["Keep", "Cancel", "Delete"]
+            let chosen = appkit.alert(title: "Delete this file?", message: "This is only a demo.", buttons: buttons.clone(), style: .Warning)?
+            let .Some(i) = chosen else { say("closed without a button"); return }
+            say("button $i: ${buttons[i]}")
+        }
+        "open" | "open-many" => {
+            appkit.activate()?
+            print_paths(move appkit.open_panel(extensions: rest(args, 1), multiple: command == "open-many")?)
+        }
+        "open-dir" => {
+            appkit.activate()?
+            print_paths(move appkit.open_panel(files: false, directories: true, multiple: true)?)
+        }
+        "save" if has_value => {
+            appkit.activate()?
+            say(appkit.save_panel(name: args[1].clone(), extensions: rest(args, 2))? ?? "cancelled")
+        }
+        "url" if has_value => say(if appkit.open_url(args[1]) { "opened" } else { "could not open" })
+        "reveal" if has_value => say(if appkit.reveal_in_finder(args[1]) { "revealed" } else { "nothing there" })
+        "badge" if has_value => {
+            appkit.activate()?
+            appkit.set_dock_badge(args[1])?
+            say("badge is \"${appkit.dock_badge()?}\"; press Return to quit")
+            let typed = std.bytes.Bytes.new()
+            let _ = std.sys.Stdio.read_in(mut typed)?
+        }
+        _ => say(USAGE)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } {
+    provide { appkit.Live } {
+        try {
+            run(std.os.args())?
+            0
+        } catch {
+            objc.OffMainThread { .. } => { say("desktop: not on the main thread"); 1 }
+            appkit.BadExtension { extension } => { say("desktop: not a file extension: $extension"); 1 }
+            std.sys.IoError { .. } => { say("desktop: could not read from the terminal"); 1 }
+        }
+    }
+}

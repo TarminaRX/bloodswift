@@ -1,0 +1,7 @@
+/// The `appkit` bindings, tried out one at a time from the command line.
+Package {
+    name: "desktop"
+    entry: "desktop.main"
+    deps: [Dep { name: "appkit", allow_ffi: true }]
+    ffi: Ffi {}
+}

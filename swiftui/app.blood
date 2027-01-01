@@ -16,7 +16,7 @@ pub fn open<S: std.Storable, M: std.Storable>(move state: S, move cmds: Cmds<M>)
 }
 
 /// Applies one event to the state; false if it names nothing that sends a message.
-pub fn dispatch<S: std.Storable, M: std.Storable>(mut s: S, mut cmds: Cmds<M>, ev: Event, view: fn(S) -> View<M>, update: fn(mut S, move M, mut Cmds<M>) -> ()) -> bool {
+pub fn dispatch<S: std.Storable, M: std.Storable>(mut s: S, mut cmds: Cmds<M>, ev: Event, view: fn(S) -> View<M>, update: |mut S, move M, mut Cmds<M>| -> ()) -> bool {
     let at: u64 = 0
     let .Some(m) = message<M>(move view(s), ev, mut at) else { return false }
     update(mut s, move m, mut cmds)
@@ -33,12 +33,13 @@ priv fn fill(mut out: [u8], text: str) -> u64 {
 }
 
 /// The body of an app's one callback. `op` matches `Op` in `App.swift`.
+/// `update` may need services: wrap it in a closure inside `provide`, as `examples/dialog` does.
 pub fn handle<S: std.Storable, M: Effects + std.Portable + std.Storable>(
     app: u64,
     op: u64,
     mut buf: [u8],
     view: fn(S) -> View<M>,
-    update: fn(mut S, move M, mut Cmds<M>) -> (),
+    update: |mut S, move M, mut Cmds<M>| -> (),
 ) -> u64 {
     match op {
         // Draw: the view as JSON.

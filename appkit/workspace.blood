@@ -1,0 +1,72 @@
+/// Opening things and asking about other apps. Needs no `MainThread`.
+namespace appkit
+
+/// Opens `url` in whatever app handles it. False if it has no scheme (`"https:"`,
+/// `"file:"`) or nothing can open it.
+pub fn open_url(url: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if url.contains("\0") { return false }
+    objc.with_autorelease_pool() {
+        let parsed = with_ns(url) { s => Sys.url_from(Sys.url_class(), s) }
+        let .Some(target) = move parsed else { return false }
+        defer objc.end_autoreleased(move target)
+        let .Some(scheme) = Sys.scheme(target) else { return false }
+        objc.end_autoreleased(move scheme)
+        let workspace = Sys.workspace(Sys.workspace_class())
+        defer objc.end_autoreleased(move workspace)
+        Sys.open(workspace, target)
+    }
+}
+
+/// Selects the file or folder at `path` in Finder. False if nothing is there.
+pub fn reveal_in_finder(path: str) -> bool needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if path.contains("\0") { return false }
+    objc.with_autorelease_pool() {
+        with_ns(path) { s =>
+            let files = Sys.file_manager(Sys.files_class())
+            defer objc.end_autoreleased(move files)
+            if !Sys.exists(files, s) { return false }
+            let url = Sys.file_url(Sys.url_class(), s)
+            defer objc.end_autoreleased(move url)
+            let urls = Sys.array(Sys.array_class())
+            defer objc.end_autoreleased(move urls)
+            Sys.add(urls, url)
+            let workspace = Sys.workspace(Sys.workspace_class())
+            defer objc.end_autoreleased(move workspace)
+            Sys.reveal(workspace, urls)
+            true
+        }
+    }
+}
+
+/// Where the app with this bundle id, such as `"com.apple.finder"`, is installed.
+pub fn app_path(bundle_id: str) -> Option<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    if bundle_id.contains("\0") { return .None }
+    objc.with_autorelease_pool() {
+        let workspace = Sys.workspace(Sys.workspace_class())
+        defer objc.end_autoreleased(move workspace)
+        let found = with_ns(bundle_id) { s => Sys.app_url(workspace, s) }
+        let .Some(url) = move found else { return .None }
+        defer objc.end_autoreleased(move url)
+        .Some(path_of(url))
+    }
+}
+
+/// The names of the running apps, background ones included. A long-running program without
+/// an app event loop keeps seeing the list from its first call.
+pub fn running_apps() -> Vec<str> needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let workspace = Sys.workspace(Sys.workspace_class())
+        defer objc.end_autoreleased(move workspace)
+        let apps = Sys.running(workspace)
+        defer objc.end_autoreleased(move apps)
+        let names: Vec<str> = []
+        for i in 0..Sys.count(apps) {
+            let running = Sys.at(apps, i)
+            defer objc.end_autoreleased(move running)
+            let .Some(name) = Sys.localized_name(running) else { continue }
+            defer objc.end_autoreleased(move name)
+            names.push(foundation.from_ns(name))
+        }
+        names
+    }
+}

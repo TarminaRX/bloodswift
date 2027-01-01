@@ -1,0 +1,113 @@
+/// The Objective-C calls behind this package, and what every area shares.
+namespace appkit
+
+pub extern service Sys {
+    @objc_class("NSAlert") priv fn alert_class() -> objc.ObjcClass
+    @objc_class("NSApplication") priv fn app_class() -> objc.ObjcClass
+    @objc_class("NSDate") priv fn date_class() -> objc.ObjcClass
+    @objc_class("NSFileManager") priv fn files_class() -> objc.ObjcClass
+    @objc_class("NSMutableArray") priv fn array_class() -> objc.ObjcClass
+    @objc_class("NSOpenPanel") priv fn open_class() -> objc.ObjcClass
+    @objc_class("NSPasteboard") priv fn board_class() -> objc.ObjcClass
+    @objc_class("NSRunningApplication") priv fn running_class() -> objc.ObjcClass
+    @objc_class("NSSavePanel") priv fn save_class() -> objc.ObjcClass
+    @objc_class("NSScreen") priv fn screen_class() -> objc.ObjcClass
+    @objc_class("NSURL") priv fn url_class() -> objc.ObjcClass
+    @objc_class("NSWorkspace") priv fn workspace_class() -> objc.ObjcClass
+    @objc_class("UTType") priv fn type_class() -> objc.ObjcClass
+
+    @objc("array") priv fn array(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("addObject:") priv fn add(array: objc.Id<objc.AnyObj>, item: objc.Id<objc.AnyObj>)
+    @objc("count") priv fn count(array: objc.Id<objc.AnyObj>) -> u64
+    @objc("objectAtIndex:") priv fn at(array: objc.Id<objc.AnyObj>, i: u64) -> objc.Id<objc.AnyObj>
+    @objc("localizedName") priv fn localized_name(of: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.NsString>>
+    @objc("name") priv fn name(of: objc.Id<objc.AnyObj>) -> objc.Id<objc.NsString>
+
+    @objc("sharedApplication") priv fn shared_app(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("activationPolicy") priv fn policy(app: objc.Id<objc.AnyObj>) -> i64
+    @objc("setActivationPolicy:") priv fn set_policy(app: objc.Id<objc.AnyObj>, policy: i64) -> bool
+    @objc("activate") priv fn activate(app: objc.Id<objc.AnyObj>)
+    @objc("currentApplication") priv fn current_app(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("isFinishedLaunching") priv fn is_launched(running: objc.Id<objc.AnyObj>) -> bool
+    @objc("finishLaunching") priv fn finish_launching(app: objc.Id<objc.AnyObj>)
+    @objc("isRunning") priv fn is_running(app: objc.Id<objc.AnyObj>) -> bool
+    @objc("dateWithTimeIntervalSinceNow:") priv fn date_after(c: objc.ObjcClass, seconds: f64) -> objc.Id<objc.AnyObj>
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") priv fn next_event(app: objc.Id<objc.AnyObj>, mask: u64, until: objc.Id<objc.AnyObj>, mode: objc.Id<objc.NsString>, take: bool) -> Option<objc.Id<objc.AnyObj>>
+    @objc("sendEvent:") priv fn send_event(app: objc.Id<objc.AnyObj>, event: objc.Id<objc.AnyObj>)
+    @objc("effectiveAppearance") priv fn appearance(app: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("dockTile") priv fn dock_tile(app: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("badgeLabel") priv fn badge(tile: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.NsString>>
+    @objc("setBadgeLabel:") priv fn set_badge(tile: objc.Id<objc.AnyObj>, label: objc.Id<objc.NsString>)
+
+    @objc("screens") priv fn screens(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("frame") priv fn frame(screen: objc.Id<objc.AnyObj>) -> objc.CgRect
+    @objc("visibleFrame") priv fn visible_frame(screen: objc.Id<objc.AnyObj>) -> objc.CgRect
+    @objc("backingScaleFactor") priv fn scale(screen: objc.Id<objc.AnyObj>) -> f64
+
+    @objc("generalPasteboard") priv fn general(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("pasteboardWithName:") priv fn named(c: objc.ObjcClass, name: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
+    @objc("pasteboardWithUniqueName") priv fn unique(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("releaseGlobally") priv fn release_globally(board: objc.Id<objc.AnyObj>)
+    @objc("clearContents") priv fn clear(board: objc.Id<objc.AnyObj>) -> i64
+    @objc("changeCount") priv fn change_count(board: objc.Id<objc.AnyObj>) -> i64
+    @objc("setString:forType:") priv fn set_string(board: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>, kind: objc.Id<objc.NsString>) -> bool
+    @objc("stringForType:") priv fn string_for(board: objc.Id<objc.AnyObj>, kind: objc.Id<objc.NsString>) -> Option<objc.Id<objc.NsString>>
+
+    @objc("new") priv fn new_alert(c: objc.ObjcClass) -> objc.Retained<objc.AnyObj>
+    @objc("setMessageText:") priv fn set_title(alert: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
+    @objc("setInformativeText:") priv fn set_message(alert: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
+    @objc("setAlertStyle:") priv fn set_style(alert: objc.Id<objc.AnyObj>, style: u64)
+    @objc("addButtonWithTitle:") priv fn add_button(alert: objc.Id<objc.AnyObj>, title: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
+    @objc("runModal") priv fn run_modal(window: objc.Id<objc.AnyObj>) -> i64
+
+    @objc("openPanel") priv fn open_panel(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("savePanel") priv fn save_panel(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("setCanChooseFiles:") priv fn set_files(panel: objc.Id<objc.AnyObj>, on: bool)
+    @objc("setCanChooseDirectories:") priv fn set_directories(panel: objc.Id<objc.AnyObj>, on: bool)
+    @objc("setAllowsMultipleSelection:") priv fn set_multiple(panel: objc.Id<objc.AnyObj>, on: bool)
+    @objc("setAllowedContentTypes:") priv fn set_types(panel: objc.Id<objc.AnyObj>, types: objc.Id<objc.AnyObj>)
+    @objc("setNameFieldStringValue:") priv fn set_file_name(panel: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
+    @objc("URLs") priv fn urls(panel: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("URL") priv fn url(panel: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("typeWithFilenameExtension:") priv fn type_for(c: objc.ObjcClass, ext: objc.Id<objc.NsString>) -> Option<objc.Id<objc.AnyObj>>
+
+    @objc("sharedWorkspace") priv fn workspace(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("openURL:") priv fn open(workspace: objc.Id<objc.AnyObj>, url: objc.Id<objc.AnyObj>) -> bool
+    @objc("activateFileViewerSelectingURLs:") priv fn reveal(workspace: objc.Id<objc.AnyObj>, urls: objc.Id<objc.AnyObj>)
+    @objc("URLForApplicationWithBundleIdentifier:") priv fn app_url(workspace: objc.Id<objc.AnyObj>, id: objc.Id<objc.NsString>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("runningApplications") priv fn running(workspace: objc.Id<objc.AnyObj>) -> objc.Id<objc.AnyObj>
+    @objc("URLWithString:") priv fn url_from(c: objc.ObjcClass, s: objc.Id<objc.NsString>) -> Option<objc.Id<objc.AnyObj>>
+    @objc("fileURLWithPath:") priv fn file_url(c: objc.ObjcClass, path: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
+    @objc("scheme") priv fn scheme(url: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.NsString>>
+    @objc("path") priv fn path(url: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.NsString>>
+    @objc("defaultManager") priv fn file_manager(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("fileExistsAtPath:") priv fn exists(files: objc.Id<objc.AnyObj>, path: objc.Id<objc.NsString>) -> bool
+}
+
+/// Everything this package needs: `provide { appkit.Live } { .. }`.
+pub bundle Live = {
+    Sys, foundation.StringSys, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc,
+    objc.DarwinAutoreleasePool, objc.MainThreadSys, objc.DarwinMainThread,
+}
+
+
+/// The shared `NSApplication`, once this is known to be the main thread. Every UI call starts
+/// here, which also connects the process to the window server.
+priv fn app() -> objc.Id<objc.AnyObj> needs { Sys, objc.MainThread } fails { objc.OffMainThread } {
+    objc.require_main_thread()?
+    Sys.shared_app(Sys.app_class())
+}
+
+/// Calls `f` with `s` as an `NSString` that lives until `f` returns.
+priv fn with_ns<R: ?Discard>(s: str, f: |objc.Id<objc.NsString>| -> R from { f }) -> R needs { foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc } {
+    let ns = foundation.to_ns(s)
+    defer objc.release(move ns)
+    objc.with_id(ns, f)
+}
+
+/// The file path of an `NSURL`; `""` if it has none.
+priv fn path_of(url: objc.Id<objc.AnyObj>) -> str needs { Sys, foundation.StringSys, objc.AutoreleasePool } {
+    let .Some(path) = Sys.path(url) else { return "" }
+    defer objc.end_autoreleased(move path)
+    foundation.from_ns(path)
+}

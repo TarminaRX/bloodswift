@@ -1,0 +1,60 @@
+/// A SwiftUI app that opens AppKit dialogs. `update` says what it needs, and `on_call` provides it.
+/// While a dialog is open, timers and replies wait their turn.
+namespace dialog
+
+pub struct State { answer: str }
+
+pub enum Msg { Ask, Open }
+
+impl swiftui.Effects for Msg {}
+
+priv fn ask() -> str needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread } {
+    match appkit.alert(title: "Do you like Blood?", buttons: ["Yes", "No"])? {
+        .Some(0) => "Yes"
+        .Some(_) => "No"
+        .None => "No answer"
+    }
+}
+
+priv fn choose() -> str needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } fails { objc.OffMainThread, appkit.BadExtension } {
+    match appkit.open_panel(multiple: true)? {
+        .Some(paths) => std.text.join(paths, "\n")
+        .None => "Cancelled"
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut _cmds: swiftui.Cmds<Msg>) needs { appkit.Sys, foundation.StringSys, objc.AutoreleasePool, objc.ObjcArc, objc.MainThread } {
+    s.answer = try {
+        match msg {
+            .Ask => ask()?
+            .Open => choose()?
+        }
+    } catch {
+        objc.OffMainThread {} => "Not on the main thread"
+        appkit.BadExtension { extension } => "Not an extension: $extension"
+    }
+}
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    .Column([
+        .Row([.Button("Ask a question", .Ask), .Button("Choose files", .Open)]),
+        .Styled(.Text(s.answer.clone()), [.Foreground(.Secondary)]),
+    ])
+}
+
+@c_fn("dialog_call")
+pub fn on_call(app: u64, op: u64, mut buf: [u8]) -> u64 {
+    provide { appkit.Live } {
+        swiftui.handle<State, Msg>(app, op, mut buf, view, |mut s: State, move m: Msg, mut c: swiftui.Cmds<Msg>| { update(mut s, move m, mut c) })
+    }
+}
+
+priv extern service Callbacks {
+    @c_symbol("dialog_call") fn call() -> std.ffi.CFn<fn(u64, u64, mut [u8]) -> u64>
+}
+
+pub fn main() {
+    provide { swiftui.Sys, Callbacks } {
+        swiftui.run<State, Msg>("Dialogs", State { answer: "" }, swiftui.Cmds.new<Msg>(), Callbacks.call())
+    }
+}
