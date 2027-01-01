@@ -18,9 +18,9 @@ priv fn sh(line: str) -> str needs { std.sys.Process } {
     out
 }
 
-test "process info matches sysctl and sw_vers" {
-    provide { ProcessSys, StringSys, std.sys.SystemProcess, objc.Runtime, objc.DarwinAutoreleasePool } {
-        let info = process_info()
+test "system info matches sysctl and sw_vers" {
+    provide { std.sys.SystemProcess, ObjC, Live } {
+        let info = System.info()
         let v = info.os_version
         let short = "${v.major}.${v.minor}"
         let full = if v.patch == 0 { short.clone() } else { "${short}.${v.patch}" }
@@ -31,7 +31,14 @@ test "process info matches sysctl and sw_vers" {
         let booted = std.num.parse_u64(sh("sysctl -n kern.boottime | awk -F'[ ,]+' '{print $$4}'")) ?? 0
         let now = std.num.parse_u64(sh("date +%s")) ?? 0
         assert info.uptime > 0.0 && info.uptime <= (now - booted).to_f64() + 1.0
-        assert !host_name().is_empty()
+    }
+}
+
+test "a stubbed system says what the test gave it" {
+    provide { System.Stub(.{ processor_count: 3, low_power_mode: true, thermal_state: .Serious }) } {
+        let info = System.info()
+        assert info.processor_count == 3 && info.low_power_mode && info.thermal_state == .Serious
+        assert info.os_version.major == 0 && info.physical_memory == 0
     }
 }
 
@@ -151,7 +158,7 @@ priv fn remove_suite(suite: str) needs { TestSys, StringSys, objc.AutoreleasePoo
 }
 
 test "a bundle reports what its Info.plist says" {
-    provide { BundleSys, TestSys, StringSys, std.sys.SystemProcess, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
+    provide { TestSys, std.sys.SystemProcess, ObjC, Live } {
         let app = "/System/Applications/Calculator.app"
         objc.with_autorelease_pool() {
             let path = to_ns(app)
@@ -164,27 +171,74 @@ test "a bundle reports what its Info.plist says" {
             assert info.resource_path == .Some("${app}/Contents/Resources")
         }
         // A test binary has no Info.plist.
-        let own = main_bundle()
+        let own = Bundle.info()
         assert own.identifier.is_none() && own.version.is_none() && own.resource_path.is_some()
+    }
+    provide { Bundle.Stub(.{ identifier: .Some("dev.bloodswift.tests.app"), version: .Some("2.0") }) } {
+        for _ in 0..2 {
+            let info = Bundle.info()
+            assert info.identifier == .Some("dev.bloodswift.tests.app") && info.version == .Some("2.0")
+            assert info.resource_path.is_none()
+        }
     }
 }
 
-test "locale, dates and directories follow the user's settings" {
-    provide { LocaleSys, DateSys, DirectorySys, StringSys, std.sys.SystemProcess, objc.Runtime, objc.TryRuntime, objc.ArcRuntime, objc.DarwinArc, objc.DarwinAutoreleasePool } {
-        let languages = preferred_languages()
-        assert !languages.is_empty()
+test "locale and folders follow the user's settings" {
+    provide { std.sys.SystemProcess, ObjC, Live } {
+        let languages = Locale.languages()
         assert languages[0] == sh("defaults read -g AppleLanguages | sed -n '2s/[ \",]//gp'")
         // `currentLocale` may add keywords such as `@rg=...` that the setting holds too.
-        assert locale_identifier() == sh("defaults read -g AppleLocale")
-
-        let noon_2001: i64 = 978350400
-        assert format_date(noon_2001, .Long, .Omit).contains("2001")
-        assert format_date(noon_2001, .Omit, .Omit) == ""
-        for _ in 0..200 { assert !format_date(noon_2001, .Full, .Full).is_empty() }
+        assert Locale.identifier() == sh("defaults read -g AppleLocale")
 
         let home = sh("printenv HOME")
-        assert application_support_dir() == "${home}/Library/Application Support"
-        assert caches_dir() == "${home}/Library/Caches"
-        assert documents_dir() == "${home}/Documents"
+        assert Folders.application_support() == "${home}/Library/Application Support"
+        assert Folders.caches() == "${home}/Library/Caches"
+        assert Folders.documents() == "${home}/Documents"
+        assert exercise_locale() == ""
+    }
+    provide { Locale.Stub("fr_FR", ["fr-FR", "en-US"]), Folders.Stub("/tmp/x") } {
+        assert exercise_locale() == ""
+        assert Locale.identifier() == "fr_FR" && Locale.languages()[1] == "en-US"
+        assert Folders.application_support() == "/tmp/x/Library/Application Support"
+        assert Folders.caches() == "/tmp/x/Library/Caches"
+        assert Folders.documents() == "/tmp/x/Documents"
+    }
+}
+
+/// What holds for any locale, real or stubbed.
+priv fn exercise_locale() -> str needs { Locale } {
+    for _ in 0..200 {
+        if Locale.identifier().is_empty() || Locale.languages().is_empty() { return "empty" }
+    }
+    ""
+}
+
+/// What holds for either way of writing a date.
+priv fn exercise_dates() -> str needs { Dates } {
+    // Midday, so that no time zone moves it into another year.
+    let noon_2001: i64 = 978350400
+    if !Dates.format(noon_2001, .Long, .Omit).contains("2001") { return "year" }
+    if Dates.format(noon_2001, .Omit, .Short).contains("2001") { return "time only" }
+    if Dates.format(noon_2001, .Omit, .Omit) != "" { return "nothing asked" }
+    if Dates.format(noon_2001, .Long, .Omit) == Dates.format(noon_2001 + 172800, .Long, .Omit) { return "days" }
+    if Dates.format(noon_2001, .Omit, .Short) == Dates.format(noon_2001 + 3660, .Omit, .Short) { return "times" }
+    for _ in 0..200 { if Dates.format(noon_2001, .Full, .Full).is_empty() { return "loop" } }
+    // Out of any calendar's range: text or nothing, never a crash.
+    let _ = Dates.format(std.i64.MAX, .Long, .Long)
+    let _ = Dates.format(std.i64.MIN, .Long, .Long)
+    ""
+}
+
+test "dates are written the user's way, and a stub writes them one way" {
+    provide { std.sys.SystemProcess, ObjC, Live } {
+        assert exercise_dates() == ""
+        // The same instant as `date` writes it, in the user's time zone.
+        assert Dates.format(978350400, .Full, .Omit).contains(sh("LC_ALL=en_US.UTF-8 date -r 978350400 +%Y"))
+    }
+    provide { Dates.Stub } {
+        assert exercise_dates() == ""
+        assert Dates.format(978350400, .Full, .Short) == "2001-01-01 12:00"
+        assert Dates.format(0, .Short, .Omit) == "1970-01-01"
+        assert Dates.format(-1, .Omit, .Long) == "23:59"
     }
 }

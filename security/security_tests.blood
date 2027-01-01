@@ -8,11 +8,19 @@ priv fn same(a: [u8], b: [u8]) -> bool {
     true
 }
 
-priv fn reads(service: str, account: str, want: [u8]) -> bool needs { KeychainSys } fails { SecurityError } {
-    let secret = get_password(service, account)?
+priv fn reads(service: str, account: str, want: [u8]) -> bool needs { Keychain } fails { SecurityError } {
+    let found = Keychain.get(service, account)?
+    let .Some(secret) = move found else { return false }
     let ok = std.crypto.Secret.with_bytes(secret) { got => same(got, want) }
     std.crypto.Secret.wipe(move secret)
     ok
+}
+
+priv fn holds_nothing(service: str, account: str) -> bool needs { Keychain } fails { SecurityError } {
+    let found = Keychain.get(service, account)?
+    let .Some(secret) = move found else { return true }
+    std.crypto.Secret.wipe(move secret)
+    false
 }
 
 /// `security`'s view of the item's attributes. It is never asked for the secret, which would
@@ -25,86 +33,80 @@ priv fn listed(service: str) -> str needs { std.sys.Process } {
     try { std.sys.Process.run(cmd)?.stdout.clone() } catch { _ => "" }
 }
 
-/// Every keychain call against `service`, returning what went wrong first. It returns rather
-/// than asserts so the caller can still delete the items.
-priv fn exercise(service: str) -> str needs { KeychainSys, std.sys.Process } fails { SecurityError } {
-    let missing = try { reads(service, "user", [])?; false } catch { SecurityError.NotFound => true, _ => false }
-    if !missing { return "get before set" }
+/// Every keychain call against `service`, returning what went wrong first. The same run checks
+/// `Live` and `Memory`, so the stand-in can't drift. It returns rather than asserts so the caller can
+/// still remove the items.
+priv fn exercise(service: str) -> str needs { Keychain } fails { SecurityError } {
+    if !holds_nothing(service, "user")? { return "get before set" }
+    Keychain.remove(service, "user")?
 
-    set_password(service, "user", std.bytes.of_str("hunter2 👋"))?
+    Keychain.set(service, "user", std.bytes.of_str("hunter2 👋"))?
     if !reads(service, "user", std.bytes.of_str("hunter2 👋"))? { return "first value" }
-    if !listed(service).contains("\"acct\"<blob>=\"user\"") { return "security does not list it" }
 
     // Replacing, with binary data, then nothing, then more than the first buffer holds.
-    set_password(service, "user", [0u8, 255, 0])?
+    Keychain.set(service, "user", [0u8, 255, 0])?
     if !reads(service, "user", [0u8, 255, 0])? { return "binary" }
-    set_password(service, "user", [])?
+    Keychain.set(service, "user", [])?
     if !reads(service, "user", [])? { return "empty" }
     let long: Vec<u8> = Vec.filled(5000, 7)
-    set_password(service, "user", long)?
+    Keychain.set(service, "user", long)?
     if !reads(service, "user", long)? { return "long" }
 
     // A second account is a second item.
-    set_password(service, "other", std.bytes.of_str("b"))?
+    Keychain.set(service, "other", std.bytes.of_str("b"))?
     if !reads(service, "other", std.bytes.of_str("b"))? || !reads(service, "user", long)? { return "accounts" }
 
     for n in 0..100 {
         let value = "value ${n}"
-        set_password(service, "user", std.bytes.of_str(value))?
+        Keychain.set(service, "user", std.bytes.of_str(value))?
         if !reads(service, "user", std.bytes.of_str(value))? { return "loop" }
     }
 
-    delete_password(service, "user")?
-    let gone = try { reads(service, "user", [])?; false } catch { SecurityError.NotFound => true, _ => false }
-    if !gone { return "get after delete" }
-    let twice = try { delete_password(service, "user")?; false } catch { SecurityError.NotFound => true, _ => false }
-    if !twice { return "delete twice" }
-    if !reads(service, "other", std.bytes.of_str("b"))? { return "delete took another account" }
+    Keychain.remove(service, "user")?
+    if !holds_nothing(service, "user")? { return "get after remove" }
+    Keychain.remove(service, "user")?
+    if !reads(service, "other", std.bytes.of_str("b"))? { return "remove took another account" }
+
+    for name in ["", "a\0b"] {
+        let set = try { Keychain.set(name, "a", [])?; false } catch { SecurityError.InvalidName => true, _ => false }
+        let get = try { let _ = holds_nothing(service, name)?; false } catch { SecurityError.InvalidName => true, _ => false }
+        let remove = try { Keychain.remove(name, "a")?; false } catch { SecurityError.InvalidName => true, _ => false }
+        if !set || !get || !remove { return "bad name accepted" }
+    }
     ""
 }
 
-test "a password is stored, replaced, read and deleted" {
-    provide { KeychainSys, RandomSys, std.sys.SystemProcess } {
-        let service = "dev.bloodswift.tests.${std.enc.hex_str(random_bytes(8)?)}"
+test "the real keychain stores, replaces, reads and removes" {
+    provide { Live, std.sys.SystemProcess, std.sys.Random.Live } {
+        let service = "dev.bloodswift.tests.${std.enc.hex_str(std.sys.Random.bytes(8)?)}"
         let failed = try { exercise(service)? } catch { e => "$e" }
-        try { delete_password(service, "user")? } catch { _ => () }
-        try { delete_password(service, "other")? } catch { _ => () }
+        let seen = listed(service)
+        try { Keychain.remove(service, "user")? } catch { _ => () }
+        try { Keychain.remove(service, "other")? } catch { _ => () }
         assert failed == ""
+        assert seen.contains("\"acct\"<blob>=\"other\"")
         assert listed(service) == ""
     }
 }
 
-test "empty and NUL names are refused before reaching the keychain" {
-    provide { KeychainSys } {
-        for name in ["", "a\0b"] {
-            let set = try { set_password(name, "a", [])?; false } catch { SecurityError.InvalidName => true, _ => false }
-            let get = try { reads("dev.bloodswift.tests.unused", name, [])?; false } catch { SecurityError.InvalidName => true, _ => false }
-            let delete = try { delete_password(name, "a")?; false } catch { SecurityError.InvalidName => true, _ => false }
-            assert set && get && delete
+test "the keychain in memory behaves the same, and starts empty each time" {
+    for _ in 0..2 {
+        provide { Keychain.Memory } {
+            assert exercise("dev.bloodswift.tests.memory")? == ""
+            assert reads("dev.bloodswift.tests.memory", "other", std.bytes.of_str("b"))?
         }
     }
 }
 
 test "statuses become typed errors" {
-    let cases: [i32; 6] = [-25300, -25293, -128, -25308, -25315, -50]
-    let want = ["NotFound", "Denied", "Denied", "Denied", "Denied", "Status"]
+    let cases: [i32; 6] = [-25293, -128, -25308, -25315, -50, -25300]
+    let want = ["Denied", "Denied", "Denied", "Denied", "Status", "Status"]
     for i in 0..6 {
         let got = try { check(cases[i])?; "ok" } catch {
-            SecurityError.NotFound => "NotFound",
             SecurityError.Denied => "Denied",
             SecurityError.InvalidName => "InvalidName",
             SecurityError.Status(_) => "Status",
         }
         assert got == want[i]
-    }
-}
-
-test "random bytes come in the length asked for and differ" {
-    provide { RandomSys } {
-        assert random_bytes(0)?.is_empty()
-        let first = random_bytes(32)?
-        let second = random_bytes(32)?
-        assert first.len() == 32 && second.len() == 32 && !same(first, second)
-        for _ in 0..1000 { assert random_bytes(16)?.len() == 16 }
     }
 }

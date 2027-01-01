@@ -1,11 +1,87 @@
-/// Generic passwords in the user's keychain, each named by a `service` (use your bundle id) and
-/// an `account`.
+/// Passwords and tokens in the keychain, each named by a `service` (use your bundle id) and an
+/// `account`.
 ///
-/// macOS ties an item to the program that made it. Another program, including a rebuild of an
-/// unsigned one, makes the system ask the user before it may read the secret.
+/// On a Mac, macOS ties an item to the program that made it: another program, including a rebuild of an
+/// unsigned one, makes the system ask the user before it may read the secret. On an iPhone an item
+/// belongs to the app's own access group, so no other app sees it, it outlives deleting the app, and it
+/// can't be read while the phone is locked.
 namespace security
 
-pub extern service KeychainSys {
+pub service Keychain {
+    /// Stores `secret`, replacing any the item already holds. Wipe your own copy afterwards.
+    fn set(service: str, account: str, secret: [u8]) fails { SecurityError };
+    /// The secret, in a wrapper that never prints and must be wiped: read it with
+    /// `std.crypto.Secret.with_bytes`, then `std.crypto.Secret.wipe`. `.None` if there is no such item.
+    fn get(service: str, account: str) -> Option<std.crypto.Secret<Vec<u8>>> fails { SecurityError };
+    /// Does nothing if there is no such item.
+    fn remove(service: str, account: str) fails { SecurityError };
+}
+
+pub layer Keychain.Live: Keychain needs { KeychainSys } {
+    fn set(service: str, account: str, secret: [u8]) fails { SecurityError } {
+        check_names(service, account)?
+        check(KeychainSys.set(std.bytes.of_str(service), std.bytes.of_str(account), secret))?
+    }
+    fn get(service: str, account: str) -> Option<std.crypto.Secret<Vec<u8>>> fails { SecurityError } {
+        check_names(service, account)?
+        read(service, account, 512)?
+    }
+    fn remove(service: str, account: str) fails { SecurityError } {
+        check_names(service, account)?
+        let status = KeychainSys.delete(std.bytes.of_str(service), std.bytes.of_str(account))
+        if status != NOT_FOUND { check(status)? }
+    }
+}
+
+/// A keychain that lives only as long as the `provide`, for tests.
+pub layer Keychain.Memory: Keychain {
+    let items: u64 = new_items()
+    defer drop_items(items)
+    fn set(service: str, account: str, secret: [u8]) fails { SecurityError } {
+        check_names(service, account)?
+        remember(items, "$service\0$account", secret.to_vec())
+    }
+    fn get(service: str, account: str) -> Option<std.crypto.Secret<Vec<u8>>> fails { SecurityError } {
+        check_names(service, account)?
+        let .Some(bytes) = recall(items, "$service\0$account") else { return .None }
+        .Some(std.crypto.Secret.new(move bytes))
+    }
+    fn remove(service: str, account: str) fails { SecurityError } {
+        check_names(service, account)?
+        forget(items, "$service\0$account")
+    }
+}
+
+// A `std.hot` handle, not a `Shared<Mutex<_>>`: a number is all the block behind `swiftui.App.run`
+// can capture. One thread at a time may use it, and a second one traps rather than races.
+priv fn new_items() -> u64 {
+    std.hot.box_new_shared<Map<str, Vec<u8>>>(Map.new())
+}
+
+priv fn drop_items(items: u64) {
+    std.hot.box_drop<Map<str, Vec<u8>>>(items)
+}
+
+priv fn recall(items: u64, name: str) -> Option<Vec<u8>> {
+    std.hot.with_box_mut<Map<str, Vec<u8>>, Option<Vec<u8>>>(items, |mut m: Map<str, Vec<u8>>| -> Option<Vec<u8>> {
+        let .Some(v) = m.get_view_str(name) else { return .None }
+        .Some(v.to_owned())
+    })
+}
+
+priv fn remember(items: u64, name: str, move secret: Vec<u8>) {
+    std.hot.with_box_mut<Map<str, Vec<u8>>, ()>(items, |mut m: Map<str, Vec<u8>>| {
+        let _ = m.insert(name.clone(), secret.clone())
+    })
+}
+
+priv fn forget(items: u64, name: str) {
+    std.hot.with_box_mut<Map<str, Vec<u8>>, ()>(items, |mut m: Map<str, Vec<u8>>| {
+        let _ = m.remove(name)
+    })
+}
+
+priv extern service KeychainSys {
     priv fn set(service: [u8], account: [u8], secret: [u8]) -> i32 = "bloodswift_keychain_set"
     priv fn get(service: [u8], account: [u8], mut out: [u8], mut len: u64) -> i32 = "bloodswift_keychain_get"
     priv fn delete(service: [u8], account: [u8]) -> i32 = "bloodswift_keychain_delete"
@@ -16,33 +92,17 @@ priv fn check_names(service: str, account: str) fails { SecurityError } {
     if service.contains("\0") || account.contains("\0") { fail .InvalidName }
 }
 
-/// Stores `secret`, replacing any the item already holds. Wipe your own copy afterwards.
-pub fn set_password(service: str, account: str, secret: [u8]) needs { KeychainSys } fails { SecurityError } {
-    check_names(service, account)?
-    check(KeychainSys.set(std.bytes.of_str(service), std.bytes.of_str(account), secret))?
-}
-
-/// The secret, in a wrapper that never prints and must be wiped: read it with
-/// `std.crypto.Secret.with_bytes`, then `std.crypto.Secret.wipe`.
-pub fn get_password(service: str, account: str) -> std.crypto.Secret<Vec<u8>> needs { KeychainSys } fails { SecurityError } {
-    check_names(service, account)?
-    read(service, account, 512)?
-}
-
 /// Reads into `cap` bytes, and again into more if the secret turns out to be longer.
-priv fn read(service: str, account: str, cap: u64) -> std.crypto.Secret<Vec<u8>> needs { KeychainSys } fails { SecurityError } {
+priv fn read(service: str, account: str, cap: u64) -> Option<std.crypto.Secret<Vec<u8>>> needs { KeychainSys } fails { SecurityError } {
     let buf: Vec<u8> = Vec.filled(cap, 0)
     let len: u64 = 0
-    check(KeychainSys.get(std.bytes.of_str(service), std.bytes.of_str(account), mut buf, mut len))?
+    let status = KeychainSys.get(std.bytes.of_str(service), std.bytes.of_str(account), mut buf, mut len)
+    if status == NOT_FOUND { return .None }
+    check(status)?
     if len > cap {
         read(service, account, len)?
     } else {
         std.Vec.truncate_zeroize(mut buf, len)
-        std.crypto.Secret.new(move buf)
+        .Some(std.crypto.Secret.new(move buf))
     }
-}
-
-pub fn delete_password(service: str, account: str) needs { KeychainSys } fails { SecurityError } {
-    check_names(service, account)?
-    check(KeychainSys.delete(std.bytes.of_str(service), std.bytes.of_str(account)))?
 }

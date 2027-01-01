@@ -5,9 +5,9 @@ Package {
     ffi: Ffi {
         symbols: [
             "NSString", "alloc", "initWithBytes:length:encoding:", "UTF8String",
-            // process.blood
+            // system.blood
             "NSProcessInfo", "processInfo", "operatingSystemVersion", "processorCount",
-            "physicalMemory", "systemUptime", "isLowPowerModeEnabled", "thermalState", "hostName",
+            "physicalMemory", "systemUptime", "isLowPowerModeEnabled", "thermalState",
             // defaults.blood
             "NSUserDefaults", "standardUserDefaults", "initWithSuiteName:", "objectForKey:",
             "stringForKey:", "dataForKey:", "setObject:forKey:", "setInteger:forKey:",
@@ -19,10 +19,10 @@ Package {
             "NSBundle", "mainBundle", "bundleIdentifier", "objectForInfoDictionaryKey:", "resourcePath",
             // locale.blood
             "NSLocale", "currentLocale", "localeIdentifier", "preferredLanguages", "count", "objectAtIndex:",
-            // date.blood
+            // dates.blood
             "NSDate", "dateWithTimeIntervalSince1970:", "NSDateFormatter",
             "localizedStringFromDate:dateStyle:timeStyle:",
-            // directories.blood
+            // folders.blood
             "NSSearchPathForDirectoriesInDomains", "firstObject",
             // tests
             "removePersistentDomainForName:", "bundleWithPath:",

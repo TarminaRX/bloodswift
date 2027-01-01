@@ -1,0 +1,51 @@
+/// Where Apple wants an app to keep its files.
+///
+/// On a Mac these are the user's folders, shared by every app unless sandboxed, so join your bundle id
+/// onto them. On an iPhone they are the app's own, and their paths change when the app is updated: save
+/// names relative to them, not whole paths. Nothing is created: use `std.sys.Fs.make_dir_all`.
+namespace foundation
+
+pub service Folders {
+    /// For data the app needs and the user does not open directly.
+    fn application_support() -> str;
+    /// For data that can be rebuilt; the system may delete it.
+    fn caches() -> str;
+    /// For files the user sees. macOS asks the user's permission before an app reads it.
+    fn documents() -> str;
+}
+
+pub layer Folders.Live: Folders needs { DirectorySys, StringSys, objc.AutoreleasePool } {
+    fn application_support() -> str { user_dir(APPLICATION_SUPPORT) }
+    fn caches() -> str { user_dir(CACHES) }
+    fn documents() -> str { user_dir(DOCUMENTS) }
+}
+
+/// The same layout under `root`, such as a test's temporary folder.
+pub layer Folders.Stub(move root: str): Folders {
+    fn application_support() -> str { "$root/Library/Application Support" }
+    fn caches() -> str { "$root/Library/Caches" }
+    fn documents() -> str { "$root/Documents" }
+}
+
+@derive(Copy)
+priv struct NsPaths {}
+
+priv extern service DirectorySys {
+    priv fn search(directory: u64, domains: u64, expand_tilde: bool) -> objc.Id<NsPaths> = "NSSearchPathForDirectoriesInDomains"
+    @objc("firstObject") priv fn first(a: objc.Id<NsPaths>) -> objc.Id<objc.NsString>
+}
+
+priv const DOCUMENTS: u64 = 9
+priv const CACHES: u64 = 13
+priv const APPLICATION_SUPPORT: u64 = 14
+priv const USER_DOMAIN: u64 = 1
+
+priv fn user_dir(directory: u64) -> str needs { DirectorySys, StringSys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let paths = DirectorySys.search(directory, USER_DOMAIN, true)
+        defer objc.end_autoreleased(move paths)
+        let path = DirectorySys.first(paths)
+        defer objc.end_autoreleased(move path)
+        from_ns(path)
+    }
+}

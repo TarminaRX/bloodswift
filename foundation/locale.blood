@@ -1,12 +1,30 @@
 /// The language and region the user has chosen.
 namespace foundation
 
-@derive(Copy)
-pub struct NsLocale {}
-@derive(Copy)
-pub struct NsArray {}
+pub service Locale {
+    /// Such as `en_US`.
+    fn identifier() -> str;
+    /// Language tags such as `en-US`, most preferred first.
+    fn languages() -> Vec<str>;
+}
 
-pub extern service LocaleSys {
+pub layer Locale.Live: Locale needs { LocaleSys, StringSys, objc.AutoreleasePool } {
+    fn identifier() -> str { read_identifier() }
+    fn languages() -> Vec<str> { read_languages() }
+}
+
+/// `provide { foundation.Locale.Stub("fr_FR", ["fr-FR", "en-US"]) } { .. }`
+pub layer Locale.Stub(move id: str, move tags: Vec<str>): Locale {
+    fn identifier() -> str { id.clone() }
+    fn languages() -> Vec<str> { tags.clone() }
+}
+
+@derive(Copy)
+priv struct NsLocale {}
+@derive(Copy)
+priv struct NsArray {}
+
+priv extern service LocaleSys {
     @objc_class("NSLocale") priv fn cls() -> objc.ObjcClass
     @objc("currentLocale") priv fn current(c: objc.ObjcClass) -> objc.Id<NsLocale>
     @objc("localeIdentifier") priv fn identifier(l: objc.Id<NsLocale>) -> objc.Id<objc.NsString>
@@ -15,8 +33,7 @@ pub extern service LocaleSys {
     @objc("objectAtIndex:") priv fn at(a: objc.Id<NsArray>, i: u64) -> objc.Id<objc.NsString>
 }
 
-/// Such as `en_US`.
-pub fn locale_identifier() -> str needs { LocaleSys, StringSys, objc.AutoreleasePool } {
+priv fn read_identifier() -> str needs { LocaleSys, StringSys, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
         let locale = LocaleSys.current(LocaleSys.cls())
         defer objc.end_autoreleased(move locale)
@@ -26,8 +43,7 @@ pub fn locale_identifier() -> str needs { LocaleSys, StringSys, objc.Autorelease
     }
 }
 
-/// Language tags such as `en-US`, most preferred first.
-pub fn preferred_languages() -> Vec<str> needs { LocaleSys, StringSys, objc.AutoreleasePool } {
+priv fn read_languages() -> Vec<str> needs { LocaleSys, StringSys, objc.AutoreleasePool } {
     objc.with_autorelease_pool() {
         let list = LocaleSys.languages(LocaleSys.cls())
         defer objc.end_autoreleased(move list)
