@@ -1,0 +1,36 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	objectVersion = 77;
+	rootObject = P0;
+	objects = {
+		P0 = {isa = PBXProject; buildConfigurationList = L0; mainGroup = G0; targets = (T0); };
+		G0 = {isa = PBXGroup; children = (D0, D1, R0); sourceTree = "<group>"; };
+		/* Whole folders, so new source files need no change here. */
+		D0 = {isa = PBXFileSystemSynchronizedRootGroup; path = app; sourceTree = "<group>"; };
+		D1 = {isa = PBXFileSystemSynchronizedRootGroup; name = swiftui; path = ../swiftui/swift; sourceTree = "<group>"; };
+		R0 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Todo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		T0 = {isa = PBXNativeTarget; name = Todo; productName = Todo; productType = "com.apple.product-type.application"; productReference = R0; buildConfigurationList = L1; buildPhases = (S0); fileSystemSynchronizedGroups = (D0, D1); };
+		S0 = {isa = PBXSourcesBuildPhase; files = (); };
+		L0 = {isa = XCConfigurationList; buildConfigurations = (C0); defaultConfigurationName = Release; };
+		L1 = {isa = XCConfigurationList; buildConfigurations = (C1); defaultConfigurationName = Release; };
+		C0 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+			SDKROOT = iphoneos;
+			IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+			ALWAYS_SEARCH_USER_PATHS = NO;
+		}; };
+		C1 = {isa = XCBuildConfiguration; name = Release; buildSettings = {
+			PRODUCT_NAME = Todo;
+			PRODUCT_BUNDLE_IDENTIFIER = dev.bloodswift.todo;
+			TARGETED_DEVICE_FAMILY = 1;
+			INFOPLIST_FILE = Info.plist;
+			CODE_SIGN_STYLE = Automatic;
+			SWIFT_VERSION = 6.0;
+			SWIFT_OPTIMIZATION_LEVEL = "-O";
+			SWIFT_COMPILATION_MODE = wholemodule;
+			/* Both written by build.sh from the Blood source. */
+			SWIFT_OBJC_BRIDGING_HEADER = build/todo.h;
+			OTHER_LDFLAGS = build/libtodo.a;
+		}; };
+	};
+}

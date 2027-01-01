@@ -7,6 +7,13 @@ import AppKit
 typealias EventFn = @Sendable @convention(c) (UInt64, UnsafePointer<UInt8>?, Int) -> UInt64
 typealias ViewFn = @Sendable @convention(c) (UInt64, UnsafeMutablePointer<UInt8>?, Int) -> UInt64
 
+/// A Blood trap aborts the Mac app, but on iOS the call only returns zero. Stop there too.
+func checkTrap() {
+    #if os(iOS)
+    if blood_last_trap_code() != 0 { fatalError("Blood trapped: " + String(cString: blood_last_trap_msg())) }
+    #endif
+}
+
 /// Mirrors `Event` in `view.blood`.
 struct Event: Encodable {
     let id: UInt64
@@ -34,6 +41,7 @@ final class Store {
     func send(_ e: Event) {
         let json = try! JSONEncoder().encode(e)
         _ = json.withUnsafeBytes { event(app, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+        checkTrap()
         refresh()
     }
 
@@ -43,6 +51,7 @@ final class Store {
             buffer = [UInt8](repeating: 0, count: length * 2)
             length = fill()
         }
+        checkTrap()
         root = try! JSONDecoder().decode(Node.self, from: Data(buffer[..<length]))
     }
 
