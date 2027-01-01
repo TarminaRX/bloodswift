@@ -73,8 +73,7 @@ pub extern service Sys {
     @objc("addButtonWithTitle:") priv fn add_button(alert: objc.Id<objc.AnyObj>, title: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
     @objc("runModal") priv fn run_modal(window: objc.Id<objc.AnyObj>) -> i64
     @objc("textFieldWithString:") priv fn new_field(c: objc.ObjcClass, s: objc.Id<objc.NsString>) -> objc.Id<objc.AnyObj>
-    @objc("sizeToFit") priv fn size_to_fit(view: objc.Id<objc.AnyObj>)
-    @objc("setStringValue:") priv fn set_value(field: objc.Id<objc.AnyObj>, s: objc.Id<objc.NsString>)
+    @objc("setFrameSize:") priv fn set_size(view: objc.Id<objc.AnyObj>, move size: objc.CgSize)
     @objc("stringValue") priv fn value(field: objc.Id<objc.AnyObj>) -> objc.Id<objc.NsString>
     @objc("setAccessoryView:") priv fn set_accessory(alert: objc.Id<objc.AnyObj>, view: objc.Id<objc.AnyObj>)
     @objc("layout") priv fn layout(alert: objc.Id<objc.AnyObj>)

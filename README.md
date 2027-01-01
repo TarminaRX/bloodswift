@@ -21,7 +21,7 @@ Blood is pre-alpha, and so is this.
 
 ## Try it
 
-Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.25. From a clone of this repo:
+Needs an Apple silicon Mac on macOS 15 or later, Xcode, and Blood 0.0.30 (`blood toolchain install 0.0.30`). From a clone of this repo:
 
 ```sh
 tools/install.sh               # links `bloodswift` into ~/.local/bin
@@ -246,3 +246,7 @@ phones. If a new Blood version needs more, the app will link and then fail to op
   `blood check swiftui examples/todo`.
 - **`leaks` reports a few small blocks.** They are buffers Blood keeps for reuse, and don't grow.
 - **Not tried by hand:** swiping, long press, pull to refresh and drag on an iPhone, and VoiceOver there.
+
+## License
+
+[MIT](LICENSE). Blood itself and its packages are MIT too.

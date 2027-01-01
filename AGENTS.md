@@ -1,6 +1,6 @@
 # Working on bloodswift
 
-Mac and iPhone apps in Blood 0.0.25, drawn by SwiftUI. Read `README.md` first, then this.
+Mac and iPhone apps in Blood 0.0.30, drawn by SwiftUI. Read `README.md` first, then this.
 
 ## What the library is for
 
@@ -65,9 +65,10 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 
 ## Blood, learned the hard way
 
-- The installed version is 0.0.25. Online docs describe newer ones. Trust `blood guide TOPIC`,
+- `workspace.blood` pins Blood 0.0.30. Online docs may describe a newer one. Trust `blood guide TOPIC`,
   `blood show --docs NAME`, `blood map --sig 'std.x*'`, and grep
-  `~/.blood/toolchains/v0.0.25/share/skill/references/`. Don't upgrade or change the toolchain.
+  `~/.blood/toolchains/v0.0.30/share/skill/references/`. Don't change the default toolchain: other projects on this
+  Mac need theirs. Most of what follows was learned on 0.0.25.
 - Generic functions that call each other and move an `M` out of a view tree can take `blood check`
   minutes, or hang it. `message` reads the tree and clones the one message.
 - An iPhone crashes if Blood is told something while SwiftUI is redrawing, as it changes a selection or
@@ -83,10 +84,9 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
 - A generic value returned from a borrow counts as borrowing it. Consume with `move`, or say `from {}`.
 - Two test files in one package share a namespace: helper names must differ.
 - Nothing fallible (`?`) may run while a forked task is open.
-- A struct passed by value to Objective-C arrives garbled (`CGSize{260, 24}` as 260 x 0). Returned structs
-  are fine.
-- From 0.0.30 on, a block can't capture a value whose type has parameters: capture its number. Apart from
-  that, this library built and passed its tests on 0.0.30 as it was on 2027-01-01.
+- A struct goes to C and Objective-C by value only with `move` (`move size: objc.CgSize`). Without it C gets
+  a pointer, and reads garbage.
+- A block can't capture a value whose type has parameters: capture its number.
 - zsh doesn't split `$list`; pass folders as an array.
 - A Mac app takes a bare argument for a file to open, and then shows no window.
 - SwiftUI skips a view that is `Equatable` and unchanged. `.equatable()` on top breaks `Spacer` inside.

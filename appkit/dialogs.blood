@@ -76,8 +76,6 @@ pub layer Dialogs.Live: Dialogs needs { Sys, Libc, foundation.StringSys, objc.Au
 
 priv const OK: i64 = 1
 priv const FIRST_BUTTON: i64 = 1000
-/// About 270 points of the text field's font.
-priv const FIELD_WIDTH: str = "                                                                        "
 
 /// The app, ready to show a dialog. A command-line program has to come forward for it to be seen; an
 /// app with its own event loop is left where the user put it.
@@ -123,12 +121,9 @@ priv fn show_question(q: TextQuestion) -> Option<str> needs { Sys, foundation.St
         defer objc.end_autoreleased(move shared)
         let box = Sys.new_alert(Sys.alert_class())
         defer objc.release(move box)
-        // Blood 0.0.25 garbles a size passed to Objective-C, so the field is sized to blank text of the
-        // width wanted and only then given its value.
-        let field = with_ns(FIELD_WIDTH) { s => Sys.new_field(Sys.field_class(), s) }
+        let field = with_ns(q.value) { s => Sys.new_field(Sys.field_class(), s) }
         defer objc.end_autoreleased(move field)
-        Sys.size_to_fit(field)
-        with_ns(q.value) { s => Sys.set_value(field, s) }
+        Sys.set_size(field, objc.CgSize { width: 270.0, height: 24.0 })
         let typed = objc.with_id(box) { alert =>
             describe(alert, q.title, q.message, ["OK", "Cancel"])
             Sys.set_accessory(alert, field)
