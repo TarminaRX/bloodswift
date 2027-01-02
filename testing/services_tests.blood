@@ -67,3 +67,24 @@ test "a hosted app can't use the methods that need a kept update" {
     let .Err(.GaveUp(why)) = ui.try_prove([], { _s, _ids => "" }) else { assert false }
     assert why == "the checker keeps `update`, so it takes an app from `open`, not `hosted`"
 }
+
+pub struct Tray { files: Vec<str> }
+
+@derive(swiftui.Message)
+pub enum Drop { Opened(Vec<str>) }
+
+impl App<Drop> for Tray {
+    fn draw(s: Tray) -> swiftui.View<Drop> {
+        .With(.Text("${s.files.len()} files"), [.OnOpen({ move paths => .Opened(paths) })])
+    }
+}
+
+priv fn catch_files(mut s: Tray, move msg: Drop, mut _cmds: swiftui.Cmds<Drop>) {
+    match move msg { .Opened(paths) => s.files = paths }
+}
+
+test "files opened with the app arrive together" {
+    let ui = open(Tray { files: [] }, catch_files)
+    ui.act(.Open(["/a b.txt", "/c\n,é.txt"]), catch_files)
+    assert ui.state.files == ["/a b.txt", "/c\n,é.txt"] && ui.sees("2 files")
+}

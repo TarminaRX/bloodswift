@@ -42,6 +42,8 @@ priv fn moved0(a: u64, b: u64) -> Sent { .Moved("0", a, b) }
 priv fn moved1(a: u64, b: u64) -> Sent { .Moved("1", a, b) }
 priv fn searched0(move t: str) -> Sent { .Searched("0", t) }
 priv fn searched1(move t: str) -> Sent { .Searched("1", t) }
+priv fn took0(move paths: Vec<str>) -> Sent { .Searched("0", std.text.join(paths, "\0")) }
+priv fn took1(move paths: Vec<str>) -> Sent { .Searched("1", std.text.join(paths, "\0")) }
 priv fn selected0(move k: Option<u64>) -> Sent { .Selected("0", k) }
 priv fn selected1(move k: Option<u64>) -> Sent { .Selected("1", k) }
 priv fn sorted0(move s: Sort) -> Sent { .Sorted("0", s) }
@@ -86,7 +88,7 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
     let out: Vec<Extra<Sent>> = [.Title(tag.clone())]
     for _ in 0..pick(mut seed, 4) {
         let shown = pick(mut seed, 3) != 0
-        out.push(match pick(mut seed, 24) {
+        out.push(match pick(mut seed, 25) {
             0 => .Sheet(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("sheet", tag.clone()))
             1 => .Popover(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("popover", tag.clone()))
             2 => .Alert(if shown { .Some(dialog(mut seed, depth, mut serial, "alert", tag)) } else { .None })
@@ -110,6 +112,7 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
             21 => .MenuBar("star", "$serial", kids(mut seed, depth, mut serial))
             22 => .SortedBy(if shown { .Some(Sort { column: serial }) } else { .None }, if k == 0 { sorted0 } else { sorted1 })
             20 => .OnDarkMode(if k == 0 { hovered0 } else { hovered1 })
+            23 => .OnOpen(if k == 0 { took0 } else { took1 })
             _ => .Focused(shown, if k == 0 { focus0 } else { focus1 })
         })
     }
@@ -238,6 +241,7 @@ priv fn expected(n: Node, tag: str, ev: Event) -> Option<Sent> {
         return .Some(.Deleted(which.clone(), k))
     }
     if n.kind == "onMove" { return if ev.args.len() == 2 { .Some(.Moved(which.clone(), 1, 2)) } else { .None } }
+    if n.kind == "onOpen" { return if ev.text.is_empty() { .None } else { .Some(.Searched(which.clone(), ev.text.clone())) } }
     if n.kind == "search" { return .Some(.Searched(which.clone(), ev.text.clone())) }
     if n.kind == "selection" { return .Some(.Selected(which.clone(), key)) }
     if n.kind == "sortedBy" { return if ev.args.len() == 2 { .Some(.Sorted(which.clone(), Sort { column: 1, descending: true })) } else { .None } }
@@ -313,7 +317,7 @@ test "every node of a random tree gets its own control's message" {
     }
     // The generator must not have degenerated into bare labels, and every kind that sends was tried.
     assert controls > 1000
-    assert kinds.len() == 30
+    assert kinds.len() == 31
 }
 
 test "styles ride on their view, in order, without taking a number" {

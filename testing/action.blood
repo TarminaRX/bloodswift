@@ -38,6 +38,8 @@ pub enum Action {
     Hover(str, bool)
     /// The system turns Dark Mode on or off.
     Dark(bool)
+    /// The user opens these files with the app.
+    Open(Vec<str>)
     /// Lets this many milliseconds pass.
     Wait(u64)
     /// The waiting timer at this place goes off, whatever the clock says.

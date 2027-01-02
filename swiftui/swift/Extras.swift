@@ -39,7 +39,7 @@ extension NodeView {
         case "onSubmit": AnyView(view.onSubmit { store.fire(here, "onSubmit") })
         case "focused": AnyView(view.modifier(Focus(wanted: extra.on, store: store, path: here)))
         case "onDarkMode": AnyView(view.modifier(Scheme(store: store, path: here)))
-        // "commands" and "menuBar" are read by the menu bar, and the rest by the list or table itself.
+        // "commands" and "menuBar" are read by the menu bar, "onOpen" by the app's delegate, and the rest by the list or table itself.
         default: view
         }
     }

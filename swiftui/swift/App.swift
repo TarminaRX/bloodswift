@@ -77,6 +77,11 @@ struct BloodApp: App {
 #if os(macOS)
 /// An app with an icon in the menu bar stays when its window closes.
 private final class Delegate: NSObject, NSApplicationDelegate {
+    func application(_ app: NSApplication, open urls: [URL]) {
+        guard let (i, _) = store.root.extra("onOpen") else { return }
+        store.fire([.extra(i)], "onOpen", text: urls.filter(\.isFileURL).map { $0.path(percentEncoded: false) }.joined(separator: "\0"))
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { store.root.menuBar == nil }
 }
 #endif

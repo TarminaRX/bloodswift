@@ -198,6 +198,7 @@ fn Ui.tell<S, M>(ui: Ui<S, M>, a: Action) -> str {
         .DragBy(name, dx, dy) => "drag \"$name\" by ${number(dx)}, ${number(dy)}"
         .Hover(name, over) => "${if over { "move over" } else { "move off" }} \"$name\""
         .Dark(on) => "turn Dark Mode ${if on { "on" } else { "off" }}"
+        .Open(paths) => "open ${std.text.join(paths, ", ")}"
         .Wait(ms) => "wait $ms ms"
         .Fire(n) => {
             let timers = ui.timers()
@@ -256,6 +257,7 @@ fn code(a: Action) -> str {
         .DragBy(name, dx, dy) => ".DragBy(${literal(name)}, ${dx}, ${dy})"
         .Hover(name, over) => ".Hover(${literal(name)}, $over)"
         .Dark(on) => ".Dark($on)"
+        .Open(paths) => ".Open([${std.text.join([literal(p) for p in paths], ", ")}])"
         .Wait(ms) => ".Wait($ms)"
         .Fire(n) => ".Fire($n)"
         .Finish(n) => ".Finish($n)"

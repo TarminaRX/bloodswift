@@ -58,6 +58,10 @@ pub enum Extra<M> {
     Focused(bool, fn(bool) -> M)
     /// Whether the view is drawn dark: sent when it appears, and whenever the system changes it.
     OnDarkMode(fn(bool) -> M)
+    /// Files opened with the app on the Mac, by path: a double-click in Finder, or a drop on its icon. All
+    /// that were opened at once come together, and ones that start the app come right after `first`. The
+    /// app's `Info.plist` names the types it takes. Only read on the view that `view` returns.
+    OnOpen(fn(move Vec<str>) -> M)
 }
 
 /// A table's column, counting from 0, and which way its rows run.
@@ -124,6 +128,8 @@ fn extra_find<M: std.Storable + std.Clone>(e: Extra<M>, ev: Event, mut next: u64
         .OnSubmit(m) => if here { .Some(m.clone()) } else { .None }
         .Focused(_, f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
         .OnDarkMode(f) => if here { .Some(f(ev.value != 0.0)) } else { .None }
+        // No path holds a NUL.
+        .OnOpen(f) => if here && !ev.text.is_empty() { .Some(f(move ev.text.split("\0"))) } else { .None }
     }
 }
 
@@ -201,6 +207,7 @@ fn extra_node<M>(e: Extra<M>, mut next: u64) -> Node {
         .OnHover(_) => node(id, move "onHover")
         .OnSubmit(_) => node(id, move "onSubmit")
         .OnDarkMode(_) => node(id, move "onDarkMode")
+        .OnOpen(_) => node(id, move "onOpen")
         .Focused(focused, _) => {
             let n = node(id, move "focused")
             n.on = .Some(focused)

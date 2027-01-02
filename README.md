@@ -200,6 +200,7 @@ Charts draw `.Bar`, `.Line`, `.Area` or `.Dot`, over labels, numbers or times.
 | **Lists** | `.OnDelete`, `.OnMove`, `.Swipe`, `.Selection`, `.OnRefresh`, `.Search`, `.WhenEmpty` |
 | **Gestures** | `.OnTap`, `.OnDoubleTap`, `.OnLongPress`, `.OnDrag`, `.OnHover` |
 | **Text input** | `.OnSubmit`, `.Focused`, plus styles `.Keyboard`, `.Capitalize` |
+| **Files** | `.OnOpen` (macOS: files opened with the app, by path) |
 | **Appearance & shortcuts** | `.OnDarkMode`, plus styles `.Animated`, `.Offset`, `.Shortcut`, `.Destructive`, `.Cancel` |
 
 Keep modifiers present across renders — pass `.None`, `false`, or `[]` when inactive — so SwiftUI preserves view identity, focus, and scroll position. [`examples/gallery`](examples/gallery) exercises every row above, and [`examples/dialog/main.blood`](examples/dialog/main.blood) shows calling AppKit or Foundation directly from `update`.

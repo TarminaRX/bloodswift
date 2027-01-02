@@ -393,6 +393,16 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
                 .None => .Some("nothing on screen asks about Dark Mode")
             }
         }
+        .Open(paths) => {
+            let page = ui.page()
+            match page.open {
+                .Some(id) => {
+                    ui.event(id, std.text.join(paths, "\0"), 0.0, update)
+                    .None
+                }
+                .None => .Some("this app takes no files")
+            }
+        }
         .Focus(name) => ui.focus(name, update)
         .Submit(name) => {
             let page = ui.page()

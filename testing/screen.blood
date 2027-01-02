@@ -48,6 +48,8 @@ pub struct Page {
     /// A list that can be pulled down, and a view that asked about Dark Mode.
     refresh: Option<u64> = .None
     dark: Option<u64> = .None
+    /// The root, if it takes files.
+    open: Option<u64> = .None
     /// Two rows of one list with the same key, if there are any.
     clash: Option<str> = .None
 }
@@ -512,6 +514,7 @@ priv fn extras(n: swiftui.Node, disabled: bool, grouped: bool, controls: u64, wo
                 if !disabled && e.on != .Some(true) { out.refresh = .Some(e.id) }
             }
             "onDarkMode" => out.dark = .Some(e.id)
+            "onOpen" => if n.id == 0 && out.open.is_none() { out.open = .Some(e.id) }
             "onTap" => action(mut out, .Press, e.id, names, disabled)
             "onDoubleTap" => action(mut out, .DoubleClick, e.id, names, disabled)
             "onLongPress" => action(mut out, .Hold, e.id, names, disabled)
