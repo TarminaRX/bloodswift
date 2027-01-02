@@ -1,10 +1,10 @@
 /// The parts of macOS a SwiftUI app still needs, from Blood. macOS only.
 ///
 /// Each thing an app can use is one service: `Dialogs`, `Clipboard`, `Workspace` (URLs, Finder,
-/// other apps), `Screens`, `Appearance` and `Dock`. A function says which it uses, as in
-/// `needs { appkit.Dialogs }`, and `appkit.Live` provides them all. Tests provide a stand-in
-/// instead: `Dialogs.Stub`, `Clipboard.Memory`, `Workspace.Memory`, `Screens.Fixed`,
-/// `Appearance.Fixed` or `Dock.Memory`.
+/// other apps), `Screens`, `Appearance`, `Dock` and `LoginItem` (opening at login). A function says
+/// which it uses, as in `needs { appkit.Dialogs }`, and `appkit.Live` provides them all. Tests provide a
+/// stand-in instead: `Dialogs.Stub`, `Clipboard.Memory`, `Workspace.Memory`, `Screens.Fixed`,
+/// `Appearance.Fixed`, `Dock.Memory` or `LoginItem.Memory`.
 ///
 /// Where SwiftUI has its own view or behaviour for something, such as a confirmation dialog or a
 /// link, prefer it: it works on the iPhone too.
@@ -33,6 +33,7 @@ Package {
             "NSScreen",
             "NSURL",
             "NSWorkspace",
+            "SMAppService",
             "UTType",
             "URL",
             "URLForApplicationWithBundleIdentifier:",
@@ -102,6 +103,10 @@ Package {
             "getBytes:length:",
             "imageRepWithData:",
             "layout",
+            "mainAppService",
+            "registerAndReturnError:",
+            "status",
+            "unregisterAndReturnError:",
             "length",
             "pasteboardItems",
             "representationUsingType:properties:",
@@ -116,6 +121,6 @@ Package {
             "pthread_main_np",
             "write",
         ]
-        macos: Link { frameworks: ["AppKit", "UniformTypeIdentifiers"] }
+        macos: Link { frameworks: ["AppKit", "ServiceManagement", "UniformTypeIdentifiers"] }
     }
 }

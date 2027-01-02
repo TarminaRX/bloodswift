@@ -21,6 +21,11 @@ pub enum Extra<M> {
     ContextMenu(Vec<View<M>>)
     /// A menu in the Mac's menu bar, with its title. Only read on the view that `view` returns.
     Commands(str, Vec<View<M>>)
+    /// An icon at the right of the Mac's menu bar that opens a menu: an SF Symbol, and what VoiceOver
+    /// calls it. An empty symbol shows that name instead, so a clock can show the time. No items, no icon.
+    /// While it is there the app runs on without its window; see [[Cmds.show_window]]. An app has one, and
+    /// it is only read on the view that `view` returns.
+    MenuBar(str, str, Vec<View<M>>)
     /// On a list: the user swiped a row away or pressed Delete. The message gets the row's key.
     OnDelete(fn(u64) -> M)
     /// On a list: the user dragged the row at one position to another. To apply it:
@@ -33,9 +38,12 @@ pub enum Extra<M> {
     /// A search field: its text, and the message for new text. On an iPhone it needs a title bar, so
     /// use it in a `Stack`, or on the view that `view` returns.
     Search(str, fn(move str) -> M)
-    /// On a list: the key of the selected row, and the message for a new one.
+    /// On a table: which column its rows are sorted by, if any, and the message for the user clicking a
+    /// column's title. Sorting the rows is up to the app. An iPhone shows no titles to click.
+    SortedBy(Option<Sort>, fn(move Sort) -> M)
+    /// On a list or table: the key of the selected row, and the message for a new one.
     Selection(Option<u64>, fn(move Option<u64>) -> M)
-    /// On a list: what to show while it has no rows, such as an `.Empty`.
+    /// On a list or table: what to show while it has no rows, such as an `.Empty`.
     WhenEmpty(Vec<View<M>>)
     OnTap(M)
     OnDoubleTap(M)
@@ -51,6 +59,10 @@ pub enum Extra<M> {
     /// Whether the view is drawn dark: sent when it appears, and whenever the system changes it.
     OnDarkMode(fn(bool) -> M)
 }
+
+/// A table's column, counting from 0, and which way its rows run.
+@derive(Copy, Eq, Show)
+pub struct Sort { column: u64, descending: bool = false }
 
 /// An alert or a confirmation. Any button closes it; `closed` is sent if it goes away and the state
 /// still asks for it: Escape on a `.Cancel` button, a tap beside an iPhone's confirmation. Without a
@@ -80,6 +92,7 @@ fn extra_find<M: std.Storable + std.Clone>(e: Extra<M>, ev: Event, mut next: u64
         .Toolbar(items) => first<M>(items, ev, mut next)
         .ContextMenu(items) => first<M>(items, ev, mut next)
         .Commands(_, items) => first<M>(items, ev, mut next)
+        .MenuBar(_, _, items) => first<M>(items, ev, mut next)
         .OnDelete(f) => {
             if here && key(ev.text) is .Some(k) { .Some(f(k)) } else { .None }
         }
@@ -91,6 +104,11 @@ fn extra_find<M: std.Storable + std.Clone>(e: Extra<M>, ev: Event, mut next: u64
         .Swipe(items) => first<M>(items, ev, mut next)
         .OnRefresh(_, m) => if here { .Some(m.clone()) } else { .None }
         .Search(_, f) => if here { .Some(f(move ev.text.clone())) } else { .None }
+        .SortedBy(_, f) => {
+            if !here || ev.args.len() != 2 || !(ev.args[0] >= 0.0) { return .None }
+            let sort = Sort { column: ev.args[0].to_u64(), descending: ev.args[1] != 0.0 }
+            .Some(f(move sort))
+        }
         .Selection(_, f) => if here { .Some(f(key(ev.text))) } else { .None }
         .WhenEmpty(views) => first<M>(views, ev, mut next)
         .OnTap(m) => if here { .Some(m.clone()) } else { .None }
@@ -147,6 +165,12 @@ fn extra_node<M>(e: Extra<M>, mut next: u64) -> Node {
             n.text = title.clone()
             n
         }
+        .MenuBar(icon, title, items) => {
+            let n = parent<M>(id, move "menuBar", items, mut next)
+            n.text = title.clone()
+            n.icon = icon.clone()
+            n
+        }
         .OnDelete(_) => node(id, move "onDelete")
         .OnMove(_) => node(id, move "onMove")
         .Swipe(items) => parent<M>(id, move "swipe", items, mut next)
@@ -156,6 +180,14 @@ fn extra_node<M>(e: Extra<M>, mut next: u64) -> Node {
             n
         }
         .Search(text, _) => labelled(id, move "search", text)
+        .SortedBy(sort, _) => {
+            let n = node(id, move "sortedBy")
+            if sort is .Some(s) {
+                n.value = .Some(s.column.to_f64())
+                n.on = .Some(s.descending)
+            }
+            n
+        }
         .Selection(selected, _) => {
             let n = node(id, move "selection")
             if selected is .Some(k) { n.text = "$k" }

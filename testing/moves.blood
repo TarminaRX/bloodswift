@@ -17,9 +17,9 @@ fn Page.moves(page: Page, words: Vec<str>, mut dice: Dice, some: bool) -> Vec<Ac
     for i in 0..page.controls.len() {
         if page.controls[i].disabled { continue }
         match page.controls[i].role {
-            .Press => out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab])))
+            .Press | .Sort => out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab, Role.Sort])))
             .Tab => {
-                if !page.controls[i].on { out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab]))) }
+                if !page.controls[i].on { out.push(.Click(page.address(i, [Role.Press, Role.Toggle, Role.Tab, Role.Sort]))) }
             }
             .Toggle => out.push(.Toggle(page.address(i, [Role.Toggle])))
             .Field => {
@@ -121,7 +121,7 @@ fn Page.moves(page: Page, words: Vec<str>, mut dice: Dice, some: bool) -> Vec<Ac
     out
 }
 
-/// What the servers and background jobs could do now.
+/// What the servers and background jobs could do now, and what could come of a notification.
 fn Ui.replies<S, M>(ui: Ui<S, M>, words: Vec<str>, bodies: Vec<str>, mut dice: Dice, some: bool) -> Vec<Action> {
     let out: Vec<Action> = []
     let jobs: u64 = 0
@@ -131,6 +131,10 @@ fn Ui.replies<S, M>(ui: Ui<S, M>, words: Vec<str>, bodies: Vec<str>, mut dice: D
         if kind == "run" {
             out.push(.Finish(jobs))
             jobs += 1
+        }
+        if kind == "notify" {
+            if p.due <= ui.now { out.push(.ClickNotification(p.request.title.clone())) }
+            out.push(.RefuseNotification(p.request.title.clone()))
         }
         if kind != "fetch" && kind != "connect" { continue }
         let url = p.request.url.clone()
@@ -200,6 +204,8 @@ fn Ui.tell<S, M>(ui: Ui<S, M>, a: Action) -> str {
             if n < timers.len() { "the timer with ${timers[n]} ms left goes off" } else { "a timer goes off" }
         }
         .Finish(_) => "the background job finishes"
+        .ClickNotification(title) => "click the notification ${quoted(title)}"
+        .RefuseNotification(title) => "the system refuses the notification ${quoted(title)}"
         .Hear(url, skip, news) => hearsay(url, skip, news)
     }
 }
@@ -253,6 +259,8 @@ fn code(a: Action) -> str {
         .Wait(ms) => ".Wait($ms)"
         .Fire(n) => ".Fire($n)"
         .Finish(n) => ".Finish($n)"
+        .ClickNotification(title) => ".ClickNotification(${literal(title)})"
+        .RefuseNotification(title) => ".RefuseNotification(${literal(title)})"
         .Hear(url, skip, news) => ".Hear(${literal(url)}, $skip, ${literal_news(news)})"
     }
 }

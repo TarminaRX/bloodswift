@@ -1,0 +1,94 @@
+/// A tea timer that lives in the menu bar. Its icon turns into the time left, a notification says when
+/// the tea is ready, and it can open at login.
+namespace tea
+
+pub struct State {
+    minutes: f64
+    /// Seconds to go, or 0 when nothing is brewing.
+    left: u64
+    /// The pending tick and notification, or 0.
+    tick: u64
+    bell: u64
+    login: appkit.LoginStatus
+    note: str
+}
+
+@derive(swiftui.Message)
+pub enum Msg {
+    Minutes(f64)
+    Start
+    Stop
+    Tick
+    Bell(swiftui.NotificationEvent)
+    Login
+    Open
+}
+
+pub fn start(login: appkit.LoginStatus) -> State {
+    State { minutes: 4.0, left: 0, tick: 0, bell: 0, login, note: "" }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) needs { appkit.LoginItem } {
+    match move msg {
+        .Minutes(n) => s.minutes = n
+        .Start => {
+            s.left = s.minutes.to_u64() * 60
+            s.note = ""
+            cmds.latest(mut s.tick, cmds.after(1000, .Tick))
+            // Asked for now, so that it comes on time whatever happens to the app meanwhile.
+            cmds.latest(mut s.bell, cmds.notify(.{ title: "Your tea is ready", after_ms: s.left * 1000 }, .Bell(.Pending)))
+        }
+        .Stop => {
+            s.left = 0
+            cmds.cancel(s.tick)
+            cmds.cancel(s.bell)
+        }
+        .Tick => {
+            s.left -= 1
+            if s.left > 0 { s.tick = cmds.after(1000, .Tick) } else { s.note = "Your tea is ready" }
+        }
+        .Bell(.Clicked) => cmds.show_window()
+        .Bell(.Failed(why)) => s.note = "No notification: $why"
+        .Bell(.Pending) => ()
+        .Login => {
+            if !appkit.LoginItem.set(s.login != .On) { s.note = "macOS didn't allow that." }
+            s.login = appkit.LoginItem.status()
+        }
+        .Open => cmds.show_window()
+    }
+}
+
+/// `seconds` as `4:05`.
+priv fn clock(seconds: u64) -> str {
+    let rest = seconds % 60
+    "${seconds / 60}:${if rest < 10 { "0" } else { "" }}$rest"
+}
+
+pub fn view(s: State) -> swiftui.View<Msg> {
+    let brewing = s.left > 0
+    let button: swiftui.View<Msg> = if brewing { .Button("Stop", .Stop) } else { .Button("Start", .Start) }
+    .With(.Column([
+        .Styled(.Text(if brewing { clock(s.left) } else { "${s.minutes.to_u64()} minutes" }), [.Font(.LargeTitle)]),
+        .Styled(.Stepper("Minutes", s.minutes, .{ min: 1.0, max: 15.0 }, { n => .Minutes(n) }), [.Disabled(brewing)]),
+        button.clone(),
+        .Toggle("Open at login", s.login == .On, .Login),
+        .Styled(.Text(if s.login == .Blocked {
+            "Turned off in System Settings > General > Login Items"
+        } else { s.note.clone() }), [.Foreground(.Secondary)]),
+    ]), [
+        // With no symbol, the menu bar shows the text.
+        .MenuBar(if brewing { "" } else { "cup.and.saucer" }, if brewing { clock(s.left) } else { "Tea" }, [
+            move button,
+            .Button("Show window", .Open),
+        ]),
+    ])
+}
+
+pub fn main() {
+    provide { swiftui.Live, foundation.Live, appkit.Live } {
+        let app = swiftui.App.new<State, Msg>(start(appkit.LoginItem.status()))
+        app.run("Tea", move swiftui.Sys.turns() { op, arg =>
+            app.turn(op, arg, { s => view(s) }, { mut s, move m, mut c => update(mut s, move m, mut c) })
+        })
+    }
+}

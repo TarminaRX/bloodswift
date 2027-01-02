@@ -192,3 +192,19 @@ test "extensions become content types, however they are written" {
         assert type_count(["", ".", "*.", "a/b", "x\0y"]) == 0
     }
 }
+
+// Only asked: turning it on would change the user's own login items.
+test "a program that never asked doesn't open at login" {
+    provide { foundation.ObjC, foundation.Live, Live } { assert LoginItem.status() == .Off }
+}
+
+test "the pretend login item turns on and off, unless the user blocked it" {
+    provide { LoginItem.Memory(.Off) } {
+        assert LoginItem.set(true) && LoginItem.status() == .On
+        assert LoginItem.set(true) && LoginItem.set(false) && LoginItem.status() == .Off
+    }
+    provide { LoginItem.Memory(.Blocked) } {
+        assert !LoginItem.set(true) && LoginItem.status() == .Blocked
+        assert LoginItem.set(false) && LoginItem.status() == .Off
+    }
+}

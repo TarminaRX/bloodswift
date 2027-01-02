@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["bloodswift_ui_*", "_Block_copy"]
         macos: Link {
-            frameworks: ["SwiftUI", "AppKit"]
+            frameworks: ["SwiftUI", "AppKit", "Charts", "UserNotifications"]
             lib_dirs: ["lib"]
             libs: ["BloodSwiftUI"]
             ld_flags: ["-L/usr/lib/swift"]

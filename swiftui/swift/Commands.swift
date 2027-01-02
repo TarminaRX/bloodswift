@@ -11,6 +11,7 @@ struct Request: Decodable {
     let headers: [Header]?
     let body: Data?
     let save_to: String?
+    let title: String?
     let text: String?
     let progress: Bool?
     let stream: Bool?
@@ -48,6 +49,13 @@ final class Commands {
     private var closing = 0
     /// Background jobs, which can't.
     private var jobs: Set<UInt64> = []
+    /// Notifications asked for, which may yet be clicked.
+    private var notified: Set<UInt64> = []
+    private lazy var notifications = Notifications { [weak self] id in
+        if self?.notified.contains(id) == true { self?.finish(Delivery(id: id)) }
+    }
+    /// Opens the window again, which only SwiftUI can do.
+    var openWindow: () -> Void = {}
 
     // No cache: asking again should ask the server again.
     private let session = URLSession(configuration: .ephemeral)
@@ -78,7 +86,18 @@ final class Commands {
             case "run":
                 jobs.insert(r.id)
                 store?.work(id: r.id, job: r.job)
+            case "notify":
+                notified.insert(r.id)
+                tasks[r.id] = Task {
+                    let refused = await notifications.show(r)
+                    if Task.isCancelled { return }
+                    tasks[r.id] = nil
+                    if let refused { finish(Delivery(id: r.id, error: refused)) }
+                }
+            case "showWindow":
+                openWindow()
             case "cancel":
+                if notified.remove(r.id) != nil { notifications.withdraw(r.id) }
                 let task = tasks.removeValue(forKey: r.id)
                 if let socket = sockets.removeValue(forKey: r.id) {
                     // Its task then ends by itself: cancelling that would cut the connection first.
@@ -97,6 +116,7 @@ final class Commands {
         tasks[delivery.id] = nil
         sockets[delivery.id] = nil
         jobs.remove(delivery.id)
+        notified.remove(delivery.id)
         store?.post(.deliver, delivery, body: body)
     }
 

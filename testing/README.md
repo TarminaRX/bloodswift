@@ -34,12 +34,14 @@ says Download. If that doesn't tell them apart, `"Delete #2"` is the second.
 | `drag` (slider), `increase` `decrease` (stepper) | `field` `checked` `number` `selected` |
 | `back` (a stack's page, then a sidebar's), `dismiss` (a sheet or dialog) | `has` `enabled`, `screen` (all of it, as text) |
 | `submit` (Return), `focus_on` | |
-| `delete` `select` `move_row` `refresh` (lists) | |
+| `delete` `select` `move_row` `refresh` (lists; `select` in tables too) | `notifications`, `window_shown` |
+| `click_notification` `refuse_notification` | |
 | `double_click` `hold` `drag_by` `hover`, `dark` (Dark Mode) | |
 
-A tap on a view, a menu's item, a swipe action and a menu bar command are all a `click`. A menu bar's item
-goes by a bare name only if nothing on screen has it; otherwise say `"Demo > Lists"`. While a sheet or
-dialog is up, what is behind it is disabled.
+A tap on a view, a menu's item, a swipe action, a table's column title and a menu bar command are all a
+`click`. An item in the menu bar, or behind the app's icon there, goes by a bare name only if nothing on
+screen has it; otherwise say `"Demo > Lists"`. While a sheet or dialog is up, what is behind it is disabled,
+but not the icon's menu.
 
 `type` replaces what the field holds, one keystroke at a time. A control that is missing or disabled fails
 the test and shows the screen:

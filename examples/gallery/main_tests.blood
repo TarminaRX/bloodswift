@@ -163,6 +163,43 @@ test "tabs, menus and the menu bar" {
     assert ui.sees("Item 5")
 }
 
+test "a chart is redrawn another way, with a place for each day" {
+    let ui = app()
+    ui.click("Charts")
+    assert ui.screen().contains("<bar chart>\n  Tea: M 3, T 2, W 4, T 3")
+    ui.pick("Drawn as", "Lines")
+    assert ui.screen().contains("<line chart>\n  Tea: M 3") && ui.sees("Coffee")
+}
+
+test "a table sorts by its titles, and keeps the chosen row" {
+    let ui = app()
+    ui.click("Tables")
+    ui.select("Neptune")
+    ui.click("Width")
+    ui.click("Width")
+    ui.expect("Chosen: 5")
+    assert ui.screen().contains("Width v | Starred |\n| Neptune | 16 | 49528 km |")
+    ui.click("Neptune > Star Neptune")
+    assert ui.state.starred == [5u64]
+    ui.click("Neptune > Star or unstar")
+    assert ui.state.starred.is_empty()
+}
+
+test "the menu bar icon comes and goes, and shows the window" {
+    let ui = app()
+    assert !ui.has("Show window")
+    ui.click("Menus")
+    ui.toggle("Icon in the menu bar")
+    ui.click("Gallery > Show window")
+    assert ui.window_shown() == 1
+    // A sheet covers the window, not the menu bar.
+    ui.click("Presentation")
+    ui.click("Sheet")
+    assert !ui.enabled("Alert") && ui.enabled("Gallery > Show window")
+    ui.click("Hide this icon")
+    assert !ui.has("Show window")
+}
+
 test "gestures and Dark Mode" {
     let ui = app()
     ui.dark(true)
@@ -232,7 +269,7 @@ priv fn rules() -> Vec<swiftui.testing.Rule<State, Msg>> {
 }
 
 test "random users of the sheets, pages and lists" {
-    for tab in [3u64, 4, 5, 6, 8, 9] {
+    for tab in [3u64, 4, 5, 6, 8, 9, 10, 11] {
         let ui = app()
         ui.state.tab = .Some(tab)
         ui.fuzz(rules(), .{ runs: 30, steps: 40 })

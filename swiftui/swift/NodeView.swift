@@ -16,6 +16,7 @@ struct Node {
     var args: [Double] = []
     var options: [String] = []
     var icons: [String] = []
+    var series: [Series] = []
     var mods: [Mod] = []
     var extras: [Node] = []
     /// Set by the store: new whenever anything in the subtree is, and its number of nodes.
@@ -27,7 +28,10 @@ struct Node {
 enum Step: Hashable { case child(UInt64), extra(Int) }
 
 extension Node {
-    /// The node reached from the root by `path`: a list's children by key, any other's by position. This
+    /// Whether its children go by key.
+    var isKeyed: Bool { kind == "list" || kind == "table" }
+
+    /// The node reached from the root by `path`: a list's or table's children by key, any other's by position. This
     /// is how SwiftUI tells views apart, and unlike `id` it holds when something earlier in the tree
     /// appears. Its `id` is its place in the depth-first walk, where what `.With` added comes after the
     /// children.
@@ -37,7 +41,7 @@ extension Node {
         for step in path {
             switch step {
             case .child(let c):
-                guard let i = node.kind == "list" ? node.children.firstIndex(where: { $0.key == c })
+                guard let i = node.isKeyed ? node.children.firstIndex(where: { $0.key == c })
                     : c < node.children.count ? Int(c) : nil else { return nil }
                 id += node.children[..<i].reduce(1) { $0 + $1.size }
                 node = node.children[i]
@@ -158,7 +162,8 @@ struct NodeView: View, Equatable {
         case "divider": Divider()
         case "row": HStack(alignment: node.alignment.vertical, spacing: node.spacing) { positional }
         case "column": VStack(alignment: node.stackAlignment, spacing: node.spacing ?? 12) { positional }
-        case "list": Rows(node: node, store: store, path: path)
+        case "chart": Plot(node: node)
+        case "list", "table": Rows(node: node, store: store, path: path)
         case "scroll":
             ScrollView { positional.frame(maxWidth: .infinity, alignment: .leading) }
         case "form": Form { positional }.formStyle(.grouped)

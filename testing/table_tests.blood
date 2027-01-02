@@ -1,0 +1,107 @@
+/// Tables, charts, the menu bar icon and notifications, as the kit sees them.
+namespace swiftui.testing
+
+pub struct Stall { sort: Option<swiftui.Sort>, chosen: Option<u64>, sold: u64, told: str }
+
+@derive(swiftui.Message, Show)
+pub enum Deal {
+    Sort(swiftui.Sort)
+    Choose(Option<u64>)
+    Sell(u64)
+    Tell
+    Later
+    Told(swiftui.NotificationEvent)
+}
+
+priv fn serve(mut s: Stall, move msg: Deal, mut cmds: swiftui.Cmds<Deal>) {
+    match move msg {
+        .Sort(by) => s.sort = .Some(by)
+        .Choose(key) => s.chosen = key
+        .Sell(key) => s.sold = key
+        .Tell => { let _ = cmds.notify(.{ title: "Sold", body: "All of it" }, .Told(.Pending)) }
+        .Later => { let _ = cmds.notify(.{ title: "Closing", after_ms: 500 }, .Told(.Pending)) }
+        .Told(.Clicked) => {
+            s.told = "clicked"
+            cmds.show_window()
+        }
+        .Told(.Failed(why)) => s.told = why
+        .Told(.Pending) => s.told = "pending"
+    }
+}
+
+priv fn display(s: Stall) -> swiftui.View<Deal> {
+    .With(.Column([
+        .With(.Table([.{ title: "Name" }, .{ title: "Price" }], [
+            .{ key: 1, view: .With(.Row([.Text("Milk"), .Button("Sell", .Sell(1)), .Text("no column")]), [.ContextMenu([.Button("Return", .Sell(0))])]) },
+            .{ key: 2, view: .Row([.Text("Eggs"), .Button("Sell", .Sell(2))]) },
+        ]), [
+            .SortedBy(s.sort, { move by => .Sort(by) }),
+            .Selection(s.chosen, { move k => .Choose(k) }),
+        ]),
+        .Chart(.Line, .Labels(["Mon", "Tue"]), [.{ name: "Milk", values: [3.0, 4.5] }, .{ name: "Eggs", values: [1.0] }]),
+        .Text(s.told.clone()),
+    ]), [.MenuBar("cart", "Shop", [.Button("Tell", .Tell), .Button("Later", .Later)])])
+}
+
+impl App<Deal> for Stall { fn draw(s: Stall) -> swiftui.View<Deal> { display(s) } }
+
+priv fn opened() -> Ui<Stall, Deal> { open(Stall { sort: .None, chosen: .None, sold: 0, told: "" }, serve) }
+
+test "a table and a chart read like the window" {
+    let ui = opened()
+    ui.click("Price")
+    assert ui.screen() == r#"| Name | Price ^ |
+| Milk | (Sell) |
+menu: (Return)
+| Eggs | (Sell) |
+<line chart>
+  Milk: Mon 3, Tue 4.5
+  Eggs: Mon 1
+menu bar icon, Shop: (Tell)  (Later)"#
+    // The third cell has no column, so nobody sees it.
+    assert !ui.sees("no column") && ui.sees("Tue")
+}
+
+test "a title sorts up, then down, and another starts afresh" {
+    let ui = opened()
+    ui.click("Name")
+    assert ui.state.sort == .Some(.{ column: 0 })
+    ui.click("Name")
+    assert ui.state.sort == .Some(.{ column: 0, descending: true })
+    ui.click("Price")
+    assert ui.state.sort == .Some(.{ column: 1 })
+}
+
+test "a table's rows are chosen, and their cells and menus used" {
+    let ui = opened()
+    ui.select("Eggs")
+    assert ui.state.chosen == .Some(2)
+    ui.click("Eggs > Sell")
+    assert ui.state.sold == 2
+    ui.click("Milk > Return")
+    assert ui.state.sold == 0
+}
+
+test "a notification is clicked once it is up, or refused" {
+    let ui = opened()
+    ui.click("Shop > Tell")
+    assert ui.notifications()[0].body == "All of it"
+    ui.click_notification("Sold")
+    ui.expect("clicked")
+    assert ui.window_shown() == 1 && ui.notifications().is_empty()
+
+    ui.click("Later")
+    let early = ui.attempt(.ClickNotification("Closing"), { mut s, move m, mut c => serve(mut s, move m, mut c) })
+    assert early == .Some("the notification \"Closing\" isn't up yet: it has 500 ms to go")
+    ui.advance(500)
+    ui.click_notification("Closing")
+    ui.click("Tell")
+    ui.refuse_notification("Sold")
+    ui.expect("not allowed")
+}
+
+test "a proof clicks and refuses notifications, even ones for later" {
+    let found = opened().try_prove([rule("never clicked", { ui => ui.state.told != "clicked" })], { s, _ids => "${s.told}" }, .{ depth: .Some(3) })
+    let .Err(.Broken(f)) = found else { assert false; return }
+    assert f.steps.len() == 2
+}

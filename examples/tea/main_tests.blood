@@ -1,0 +1,66 @@
+namespace tea
+
+impl swiftui.testing.App<Msg> for State { fn draw(s: State) -> swiftui.View<Msg> { view(s) } }
+
+priv fn app() -> swiftui.testing.Ui<State, Msg> { swiftui.testing.hosted<State, Msg>(start(.Off)) }
+
+test "the icon counts down, and the notification comes when it's done" {
+    provide { appkit.LoginItem.Memory(.Off) } {
+        let ui = app()
+        ui.act(.Decrease("Minutes"), update)
+        ui.act(.Click("Tea > Start"), update)
+        assert ui.has("3:00 > Stop") && !ui.enabled("Minutes")
+        ui.act(.Wait(55_000), update)
+        assert ui.has("2:05 > Stop") && ui.notifications()[0].after_ms == 125_000
+        ui.act(.Wait(125_000), update)
+        ui.expect("Your tea is ready")
+        ui.act(.ClickNotification("Your tea is ready"), update)
+        assert ui.window_shown() == 1 && ui.notifications().is_empty() && ui.timers().is_empty()
+    }
+}
+
+test "stopping takes the notification back" {
+    provide { appkit.LoginItem.Memory(.Off) } {
+        let ui = app()
+        ui.act(.Click("Start #1"), update)
+        ui.act(.Click("Stop #1"), update)
+        assert ui.notifications().is_empty() && ui.timers().is_empty()
+        ui.expect("4 minutes")
+    }
+}
+
+test "a user who allows no notifications is told" {
+    provide { appkit.LoginItem.Memory(.Off) } {
+        let ui = app()
+        ui.act(.Click("Start #1"), update)
+        ui.act(.RefuseNotification("Your tea is ready"), update)
+        ui.expect("No notification: not allowed")
+    }
+}
+
+test "opening at login goes on and off" {
+    provide { appkit.LoginItem.Memory(.Off) } {
+        let ui = app()
+        ui.act(.Toggle("Open at login"), update)
+        assert ui.checked("Open at login") && appkit.LoginItem.status() == .On
+        ui.act(.Toggle("Open at login"), update)
+        assert !ui.checked("Open at login") && appkit.LoginItem.status() == .Off
+    }
+}
+
+test "a user who blocked opening at login is told where to allow it" {
+    provide { appkit.LoginItem.Memory(.Blocked) } {
+        let ui = swiftui.testing.hosted<State, Msg>(start(.Blocked))
+        ui.act(.Toggle("Open at login"), update)
+        assert !ui.checked("Open at login") && ui.mentions("System Settings")
+    }
+}
+
+test "random users never leave two timers or notifications" {
+    provide { appkit.LoginItem.Memory(.Off) } {
+        app().fuzz_with([
+            swiftui.testing.rule("one of each at most", { ui => ui.timers().len() <= 1 }),
+            swiftui.testing.rule("nothing ticks unless something brews", { ui => ui.state.left > 0 || ui.timers().is_empty() }),
+        ], update)
+    }
+}

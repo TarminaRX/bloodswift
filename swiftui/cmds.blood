@@ -87,9 +87,28 @@ pub enum SocketEvent {
     Failed(str)
 }
 
-/// An app's message type. `@derive(swiftui.Message)` writes `receive` and `socket`, and takes the app's
+/// A notification to show. Clicking it opens the app.
+pub struct Notification {
+    title: str
+    body: str = ""
+    /// Milliseconds to wait before showing it. The system does the waiting, so it comes even if the app
+    /// has quit by then, or an iPhone has put it to sleep.
+    after_ms: u64 = 0
+}
+
+/// What comes of a [[Cmds.notify]], if anything: one of these, once.
+@derive(Eq, Show)
+pub enum NotificationEvent {
+    /// Nothing yet. What to put in a message given to `notify`; it never comes back.
+    Pending
+    Clicked
+    /// It won't be shown. Most often the user doesn't allow this app any.
+    Failed(str)
+}
+
+/// An app's message type. `@derive(swiftui.Message)` writes all but `perform`, and takes the app's
 /// own `perform` from `@swiftui.Message(perform: f)`.
-@deriver(swiftui.derive_message, uses: [swiftui.Response, swiftui.SocketEvent])
+@deriver(swiftui.derive_message, uses: [swiftui.Response, swiftui.SocketEvent, swiftui.NotificationEvent])
 pub trait Message {
     /// The slow work of [[Cmds.run]]: takes the message, returns the one to send when done. Runs on a
     /// background thread with nothing but the message, so it can't touch app state.
@@ -100,6 +119,9 @@ pub trait Message {
 
     /// `msg`, the message given to [[Cmds.connect]], with its [[SocketEvent]] replaced by `event`.
     fn socket(move msg: Self, move event: SocketEvent) -> Self from {}
+
+    /// `msg`, the message given to [[Cmds.notify]], with its [[NotificationEvent]] replaced by `event`.
+    fn notified(move msg: Self, move event: NotificationEvent) -> Self from {}
 }
 
 /// One thing for Swift to do. It holds no message: Swift only sees ids.
@@ -120,7 +142,10 @@ pub struct Request {
     body: str = ""
     @std.Json(omit_empty)
     save_to: str = ""
-    /// For a socket.
+    /// A notification's title.
+    @std.Json(omit_empty)
+    title: str = ""
+    /// For a socket, or a notification's body.
     @std.Json(omit_empty)
     text: str = ""
     @std.Json(omit_empty)
@@ -153,6 +178,7 @@ enum Waiting<M> {
     Timer(M)
     Fetch(M)
     Socket(M)
+    Notification(M)
     Job
 }
 
@@ -224,8 +250,22 @@ pub fn Cmds.send_bytes<M>(mut c: Cmds<M>, id: u64, bytes: [u8]) -> bool {
     true
 }
 
+/// Shows a notification and sends [[Message.notified]] of `tag` if the user clicks it while the app still
+/// runs. The first one ever makes the system ask the user for permission. It also shows while the app is
+/// in front. Needs a real app, as `bloodswift` makes, and fails in a bare program. macOS also refuses an
+/// app run from the temporary folder.
+pub fn Cmds.notify<M>(mut c: Cmds<M>, move notification: Notification, move tag: M) -> u64 {
+    let Notification { title, body, after_ms } = notification
+    c.add(Request { id: 0, kind: "notify", ms: after_ms, title, text: body }, .Notification(move tag))
+}
+
+/// Brings the app's window to the front, opening it again if the user closed it. For a `.MenuBar` item
+/// or a clicked notification: macOS may leave it behind the others if the user is busy in another app.
+/// Does nothing on an iPhone.
+pub fn Cmds.show_window<M>(mut c: Cmds<M>) { c.requests.push(Request { id: 0, kind: "showWindow" }) }
+
 /// Forgets command `id`, so its message never arrives, even one already on its way. A timer,
-/// request or socket is also stopped; a running `perform` can't be, and finishes unheard.
+/// request or socket is also stopped, and a notification taken back; a running `perform` can't be, and finishes unheard.
 /// Does nothing if `id` has finished.
 pub fn Cmds.cancel<M>(mut c: Cmds<M>, id: u64) {
     let _ = c.lost.remove(id)
@@ -265,6 +305,9 @@ pub fn Cmds.deliver<M: Message + std.Portable + std.Storable + std.Clone>(mut c:
         .Job => result
         .Fetch(tag) => .Some(Message.receive<M>(move tag, response(d, bytes)))
         .Socket(tag) => .Some(Message.socket<M>(move tag, event(d, bytes)))
+        .Notification(tag) => {
+            .Some(Message.notified<M>(move tag, if d.error.is_empty() { .Clicked } else { .Failed(d.error.clone()) }))
+        }
     }
 }
 

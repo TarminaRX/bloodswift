@@ -1,0 +1,71 @@
+/// Opening the app when the user logs in.
+namespace appkit
+
+@derive(Copy, Eq, Show)
+pub enum LoginStatus {
+    Off
+    On
+    /// The user turned it off in System Settings > General > Login Items, and has to turn it on there.
+    Blocked
+}
+
+/// `LoginItem.Live` tells macOS; in tests, [[LoginItem.Memory]] only remembers.
+pub service LoginItem {
+    /// The user can change it in System Settings at any time, so don't keep the answer for long.
+    fn status() -> LoginStatus;
+    /// False if macOS refused: the user has blocked it, or this is a bare program rather than an app
+    /// such as `bloodswift` makes. macOS opens the app from where it is now, so a copy still in a
+    /// download or build folder had better move first.
+    fn set(on: bool) -> bool;
+}
+
+pub layer LoginItem.Live: LoginItem needs { Sys, objc.AutoreleasePool } {
+    fn status() -> LoginStatus { live_login_status() }
+    fn set(on: bool) -> bool { live_set_login(on) }
+}
+
+/// Starts as `start`. One that is `.Blocked` refuses to be turned on, as macOS does.
+pub layer LoginItem.Memory(move start: LoginStatus): LoginItem {
+    let now: std.sync.Shared<std.sync.Mutex<LoginStatus>> = new_login(start)
+    fn status() -> LoginStatus { kept_login(now) }
+    fn set(on: bool) -> bool { keep_login(now, on) }
+}
+
+priv fn new_login(start: LoginStatus) -> std.sync.Shared<std.sync.Mutex<LoginStatus>> {
+    std.sync.Shared.new_mutex<LoginStatus>(start)
+}
+
+priv fn kept_login(now: std.sync.Shared<std.sync.Mutex<LoginStatus>>) -> LoginStatus {
+    std.sync.Shared.with_mutex(now) { s => s }
+}
+
+priv fn keep_login(now: std.sync.Shared<std.sync.Mutex<LoginStatus>>, on: bool) -> bool {
+    std.sync.Shared.with_mutex(now) { mut s =>
+        if on && s == .Blocked { return false }
+        s = if on { .On } else { .Off }
+        true
+    }
+}
+
+priv fn live_login_status() -> LoginStatus needs { Sys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let me = Sys.main_service(Sys.service_class())
+        defer objc.end_autoreleased(move me)
+        // 0 is never asked for, and 3 that macOS knows no such app.
+        match Sys.service_status(me) {
+            1 => .On
+            2 => .Blocked
+            _ => .Off
+        }
+    }
+}
+
+priv fn live_set_login(on: bool) -> bool needs { Sys, objc.AutoreleasePool } {
+    objc.with_autorelease_pool() {
+        let me = Sys.main_service(Sys.service_class())
+        defer objc.end_autoreleased(move me)
+        // Turning it on twice is an error to macOS, so what counts is how it ends up.
+        let _ = if on { Sys.register(me, .None) } else { Sys.unregister(me, .None) }
+    }
+    (live_login_status() == .On) == on
+}

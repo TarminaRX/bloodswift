@@ -91,7 +91,7 @@ fn revise_kids<M>(v: View<M>, mut old: Vec<Node>, mut next: u64, mut out: std.by
         .Column(kids) => revise_all<M>(kids, mut old, mut next, mut out)
         .Form(kids) => revise_all<M>(kids, mut old, mut next, mut out)
         .Section(_, kids) => revise_all<M>(kids, mut old, mut next, mut out)
-        .List(items) => revise_rows<M>(items, mut old, mut next, mut out)
+        .List(items) | .Table(_, items) => revise_rows<M>(items, mut old, mut next, mut out)
         .Scroll(inner) => revise_one<M>(inner, mut old, mut next, mut out)
         .Split(_, _, _, detail) => revise_one<M>(detail, mut old, mut next, mut out)
         .Tabs(_, _, _, page) => revise_one<M>(page, mut old, mut next, mut out)

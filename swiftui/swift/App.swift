@@ -43,15 +43,43 @@ struct Event: Encodable {
 @MainActor private var store: Store!
 
 struct BloodApp: App {
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor private var delegate: Delegate
+    @Environment(\.openWindow) private var openWindow
+    #endif
+
     var body: some Scene {
         #if os(macOS)
+        let _ = store.commands.openWindow = {
+            openWindow(id: "main")
+            NSApp.activate()
+        }
         Window(title, id: "main") { Root(store: store).frame(minWidth: 420, minHeight: 320) }
             .commands { MenuBar(store: store) }
+        MenuBarExtra(isInserted: Binding(get: { store.root.menuBar != nil }, set: { _ in })) {
+            if let (i, icon) = store.root.menuBar {
+                Children(node: icon, store: store, path: [.extra(i)]).environment(\.place, .menu)
+            }
+        } label: {
+            if let (_, icon) = store.root.menuBar {
+                // A `Label` here goes by the symbol's own name, whatever its title.
+                if icon.icon.isEmpty { Text(icon.text) } else {
+                    Image(systemName: icon.icon).accessibilityLabel(icon.text)
+                }
+            }
+        }
         #else
         WindowGroup { Root(store: store) }
         #endif
     }
 }
+
+#if os(macOS)
+/// An app with an icon in the menu bar stays when its window closes.
+private final class Delegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { store.root.menuBar == nil }
+}
+#endif
 
 @_cdecl("bloodswift_ui_run")
 func run(_ name: UnsafePointer<UInt8>?, _ nameLength: Int, _ turns: @escaping Turns) {

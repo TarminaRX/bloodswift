@@ -5,7 +5,7 @@ extension Node {
     var wantsBar: Bool { extras.contains { ["title", "toolbar", "search"].contains($0.kind) } }
     var isContainer: Bool { ["split", "stack", "tabs"].contains(kind) }
     /// The margin around a whole page. What scrolls, and what holds pages, runs to the edges.
-    var pageInset: CGFloat { isContainer || ["form", "list", "scroll"].contains(kind) ? 0 : 16 }
+    var pageInset: CGFloat { isContainer || ["form", "list", "table", "scroll"].contains(kind) ? 0 : 16 }
 }
 
 /// An iPhone shows titles, toolbars and search fields only inside a navigation stack. This adds one
@@ -164,7 +164,16 @@ struct Split: View {
     }
 }
 
-/// A list of rows.
+/// The selected row's key, for a list or table with a `.Selection`.
+@MainActor func selection(of node: Node, _ store: Store, _ path: [Step]) -> Binding<UInt64?>? {
+    guard let (i, drawn) = node.extra("selection") else { return nil }
+    let here = path + [.extra(i)]
+    return choice(
+        { UInt64((store.latest(here, "selection") ?? drawn).text) },
+        report: { store.fire(here, "selection", text: $0.map(String.init) ?? "") })
+}
+
+/// The rows of a list or table.
 struct Rows: View {
     let node: Node
     let store: Store
@@ -188,6 +197,14 @@ struct Rows: View {
     }
 
     @ViewBuilder private var container: some View {
+        #if os(macOS)
+        if node.kind == "table" { Grid(node: node, store: store, path: path) } else { listed }
+        #else
+        listed
+        #endif
+    }
+
+    @ViewBuilder private var listed: some View {
         if native {
             list
                 .listStyle(.inset)
@@ -196,20 +213,14 @@ struct Rows: View {
             ScrollView {
                 // Only the rows in sight are made, however many there are.
                 LazyVStack(alignment: node.stackAlignment, spacing: node.spacing) {
-                    ForEach(node.children, id: \.key) {
-                        NodeView(node: $0, store: store, path: path + [.child($0.key)])
-                    }
+                    ForEach(node.children, id: \.key) { row($0) }
                 }
             }
         }
     }
 
     @ViewBuilder private var list: some View {
-        if let (i, selection) = node.extra("selection") {
-            let here = path + [.extra(i)]
-            let selected = choice(
-                { UInt64((store.latest(here, "selection") ?? selection).text) },
-                report: { store.fire(here, "selection", text: $0.map(String.init) ?? "") })
+        if let selected = selection(of: node, store, path) {
             let list = List(selection: selected) { rows }
             #if os(macOS)
             list.onDeleteCommand { if let key = selected.wrappedValue { delete([key]) } }
@@ -221,9 +232,21 @@ struct Rows: View {
         }
     }
 
+    @ViewBuilder private func row(_ child: Node) -> some View {
+        #if os(iOS)
+        if node.kind == "table" {
+            Stacked(table: node, row: child, store: store, path: path + [.child(child.key)])
+        } else {
+            NodeView(node: child, store: store, path: path + [.child(child.key)])
+        }
+        #else
+        NodeView(node: child, store: store, path: path + [.child(child.key)])
+        #endif
+    }
+
     private var rows: some View {
         ForEach(node.children, id: \.key) { child in
-            NodeView(node: child, store: store, path: path + [.child(child.key)])
+            row(child)
                 .frame(maxWidth: .infinity, alignment: Alignment(horizontal: node.stackAlignment, vertical: .center))
                 #if os(iOS)
                 // Otherwise a tap anywhere on a row presses every button in it.

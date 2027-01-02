@@ -44,6 +44,10 @@ pub enum Action {
     Fire(u64)
     /// The held background job at this place finishes.
     Finish(u64)
+    /// Clicks the oldest notification with this title.
+    ClickNotification(str)
+    /// The system won't show it: the user doesn't allow any.
+    RefuseNotification(str)
     /// News for the request or socket to a URL: the oldest that matches, or the one this far after it.
     Hear(str, u64, News)
 }

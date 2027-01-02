@@ -26,7 +26,7 @@
 
 <br>
 
-<img src="assets/gallery.png" alt="The gallery example running on macOS">
+<img src="assets/gallery.png" alt="The charts page of the gallery example, running on macOS">
 
 </div>
 
@@ -35,7 +35,7 @@
 | Concern | You write | bloodswift handles |
 | :--- | :--- | :--- |
 | **UI & state** | `State`, `Msg`, `view(s)`, `update(s, msg, cmds)` in plain Blood | JSON view encoding, tree diffing, and incremental patches to Swift |
-| **Rendering** | Declarative `.Column`, `.List`, `.With` view trees | Native SwiftUI views, lazy list cells, and event routing back to Blood |
+| **Rendering** | Declarative `.Column`, `.List`, `.Table`, `.Chart`, `.With` view trees | Native SwiftUI views, lazy list cells, and event routing back to Blood |
 | **System APIs** | Typed effect requirements (`needs { foundation.Defaults }`) | Private Objective-C / Swift bridges and composable `Live` layers |
 | **Verification** | Plain Blood tests with `.Memory`, `.Stub`, and `.Fixed` layers | Headless testing via `swiftui.testing` — no window, no real user data |
 
@@ -88,11 +88,11 @@ deps: [
 
 | Package | Capabilities | iPhone |
 | :--- | :--- | :---: |
-| [`swiftui/`](swiftui) | Windows, controls, styling, timers, background tasks, HTTP, streaming, SSE, WebSockets | Yes |
+| [`swiftui/`](swiftui) | Windows, controls, tables, charts, styling, menu bar icon, notifications, timers, background tasks, HTTP, streaming, SSE, WebSockets | Yes |
 | [`testing/`](testing) | `swiftui.testing`: headless screen driver, randomized user fuzzing, model checking | Tests only |
 | [`foundation/`](foundation) | Saved settings (`Defaults`), system info, bundle metadata, locale, dates, standard folders | Yes |
 | [`security/`](security) | Keychain storage for passwords and tokens | Yes |
-| [`appkit/`](appkit) | Clipboard, native alerts, file panels, screens, Finder / Workspace, Dock badge | Mac only |
+| [`appkit/`](appkit) | Clipboard, native alerts, file panels, screens, Finder / Workspace, Dock badge, opening at login | Mac only |
 
 ## How it works
 
@@ -149,6 +149,30 @@ cmds.latest(mut s.search, cmds.get(url, .Found)) // s.search: u64 in the state, 
 
 `swiftui.Sse` parses streamed chunks into Server-Sent Events. All networking runs through Apple's `URLSession` rather than Blood's built-in `http` package (whose TLS implementation is unaudited).
 
+### Notifications
+
+```blood
+s.bell = cmds.notify(swiftui.Notification { title: "Your tea is ready", after_ms: 240_000 }, .Bell(.Pending)) // .Clicked or .Failed
+```
+
+The system does the waiting, so a notification for later comes even if the app has quit, and `cmds.cancel` takes it back. The first one makes the system ask the user for permission.
+
+### Charts and tables
+
+```blood
+.Chart(.Line, .Labels(["Mon", "Tue", "Wed"]), [
+    .{ name: "Tea", values: [3.0, 2.0, 4.0] },
+    .{ name: "Coffee", values: [2.0, 3.0, 1.0] },
+])
+
+.With(.Table([.{ title: "Planet" }, .{ title: "Moons", align: .Trailing }], rows), [ // each row: .Row([cell, cell])
+    .SortedBy(s.sort, { move sort => .Sort(sort) }), // clicks on a title; the app sorts
+    .Selection(s.chosen, { move key => .Choose(key) }),
+])
+```
+
+Charts draw `.Bar`, `.Line`, `.Area` or `.Dot`, over labels, numbers or times.
+
 ### Presentation, navigation, menus, and gestures
 
 `.With(view, [...])` attaches overlays, chrome, menus, and interactions to any view. Because Blood owns presentation state, every dismissible surface carries the message to fire when the user closes it:
@@ -171,7 +195,8 @@ cmds.latest(mut s.search, cmds.get(url, .Found)) // s.search: u64 in the state, 
 | **Sheets & dialogs** | `.Sheet`, `.Popover`, `.Alert`, `.Confirm` |
 | **Navigation** | `.Stack(home, pages, { depth => .Back(depth) })`, `.Title`, `.Toolbar` |
 | **Layout containers** | `.Tabs`, `.Split` |
-| **Menus** | `.Menu`, `.IconMenu`, `.ContextMenu`, `.Commands` (macOS menu bar on the root view) |
+| **Menus** | `.Menu`, `.IconMenu`, `.ContextMenu`, `.Commands` (macOS menu bar on the root view), `.MenuBar` (an icon at its right, likewise) |
+| **Tables** | `.SortedBy`, `.Selection`, `.WhenEmpty`, and `.ContextMenu` on a row |
 | **Lists** | `.OnDelete`, `.OnMove`, `.Swipe`, `.Selection`, `.OnRefresh`, `.Search`, `.WhenEmpty` |
 | **Gestures** | `.OnTap`, `.OnDoubleTap`, `.OnLongPress`, `.OnDrag`, `.OnHover` |
 | **Text input** | `.OnSubmit`, `.Focused`, plus styles `.Keyboard`, `.Capitalize` |
@@ -201,6 +226,7 @@ test "the list survives a restart" {
 | `appkit.Dialogs` — alerts, prompts, open/save panels | `.Stub([.Click("Yes")])` (scripted responses) |
 | `appkit.Clipboard`, `.Workspace`, `.Dock` | `.Memory` |
 | `appkit.Screens`, `.Appearance` | `.Fixed` |
+| `appkit.LoginItem` — opening at login | `.Memory(.Off)`, or `.Memory(.Blocked)` by the user |
 
 `Live` bundles are scoped per package and compose cleanly:
 
@@ -227,6 +253,7 @@ examples/clock/clock           # timers, background work, and an HTTP request
 examples/web/web               # arbitrary HTTP requests and remote images
 examples/live/live             # download progress, SSE event stream, and WebSocket
 examples/todo/todo             # persisted to-do list (~90 lines of Blood)
+open examples/tea/Tea.app      # menu bar icon, notification, and opening at login
 examples/dialog/dialog         # AppKit alerts and file panels from a SwiftUI app
 examples/desktop/desktop       # AppKit utilities from the command line
 examples/sysinfo/demo          # Foundation services and Keychain access
@@ -266,6 +293,14 @@ You'll need an Apple ID configured in **Xcode → Settings → Accounts** with a
 - **Use `.List` for anything long.** It builds only the rows in sight. `.Column` and `.Form` build all their children, which is what lets a column size itself to its content.
 - **60 Hz ceiling on busy streams.** High-frequency streams redraw at most 60 times per second; Wikipedia's live edit firehose still uses ~13–18% of one M5 core.
 
+### Menu bar, notifications & login
+
+- **A menu bar icon keeps the app running** when its window closes; `cmds.show_window()` brings it back. The app still has a Dock icon, and opens its window at login.
+- **Only a real app can notify or open at login.** Use `bloodswift build` or `run`; a bare binary gets `.Failed`. macOS also refuses notifications from an app in the temporary folder.
+- **A notification belongs to the run that made it.** Once the app has quit, a click opens it again but sends no message, and `cmds.cancel` can't take it back.
+- **A long table costs about what an interactive list does**: at 10,000 rows, ~60 ms CPU per change.
+- **Tables on iPhone** show each row as its first cell with the others under it, and no titles to sort by.
+
 ### Networking & runtime
 
 - **In-memory responses.** Any HTTP reply without `save_to` is buffered wholly in memory, regardless of size.
@@ -279,7 +314,7 @@ You'll need an Apple ID configured in **Xcode → Settings → Accounts** with a
 
 - **macOS alert/sheet quirks.** A Mac alert with only an OK button ignores Escape (use Return), and macOS sheets/dialogs do not dismiss on an outside click — both are system behavior.
 - **Pass folder names to `blood check` / `blood lint`.** Running bare `blood check` fails on Blood's own `objc` package; target packages explicitly instead (e.g. `blood check swiftui examples/todo`).
-- **Untested by hand on iOS:** swipe actions, long press, pull-to-refresh, drag gestures, and VoiceOver on physical iPhone hardware.
+- **Untested by hand on iOS:** swipe actions, long press, pull-to-refresh, drag gestures, charts, tables, notifications, and VoiceOver on physical iPhone hardware.
 
 ## License
 

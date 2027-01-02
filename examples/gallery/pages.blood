@@ -287,6 +287,10 @@ fn menus(s: State) -> swiftui.View<Msg> {
                 .ContextMenu([.Button("Count a click", .Click), .Button("Reset", .Reset)]),
             ]),
         ]),
+        .Section("Menu bar", [
+            .Toggle("Icon in the menu bar", s.icon, .Icon),
+            note("With it there, closing the window doesn't quit."),
+        ]),
         .Section("Keys", [
             .Styled(.Button("Count a click (⌘K)", .Click), [.Shortcut("cmd+k")]),
         ]),
@@ -318,5 +322,81 @@ fn gestures(s: State) -> swiftui.View<Msg> {
         .With(.Styled(card("Drag me", .Surface), [.Offset(s.x, s.y)]), [.OnDrag({ move d => .Dragged(d) })]),
         note("Moved ${s.x.to_i64()}, ${s.y.to_i64()}"),
         .Spacer,
+    ]), [.Padding(16.0)])
+}
+
+fn charts(s: State) -> swiftui.View<Msg> {
+    let plot: swiftui.Plot = match s.plot {
+        0 => .Bar
+        1 => .Line
+        2 => .Area
+        _ => .Dot
+    }
+    .Scroll(.Styled(.Column([
+        .Styled(.Picker("Drawn as", ["Bars", "Lines", "Areas", "Dots"], s.plot, { i => .Plot(i) }), [.Segmented]),
+        heading("Cups a day"),
+        // Two days share a letter, and each keeps its own place.
+        .Chart(plot, .Labels(["M", "T", "W", "T", "F", "S", "S"]), [
+            .{ name: "Tea", values: [3.0, 2.0, 4.0, 3.0, 5.0, 1.0, 2.0] },
+            .{ name: "Coffee", values: [2.0, 3.0, 1.0, 2.0, 2.0, 4.0, 3.0] },
+        ]),
+        heading("Temperature over a day"),
+        .Styled(.Chart(.Line, .Times([1767225600, 1767240000, 1767254400, 1767268800, 1767283200, 1767297600]), [
+            .{ name: "Temperature", values: [4.0, 2.5, 6.0, 11.0, 9.0, 5.5] },
+        ]), [.Foreground(.Orange), .Height(180.0)]),
+        heading("Sales against price"),
+        .Chart(.Dot, .Numbers([1.0, 1.5, 2.0, 2.5, 3.0, 4.0]), [.{ name: "Sales", values: [90.0, 74.0, 61.0, 40.0, 38.0, 12.0] }]),
+    ]), [.Padding(16.0), .Spacing(16.0)]))
+}
+
+priv struct Planet { key: u64, name: str, moons: u64, width: u64 }
+
+/// The planets in the order the table's titles ask for, or outwards from the sun.
+priv fn planets(sort: Option<swiftui.Sort>) -> Vec<Planet> {
+    let all: Vec<Planet> = [
+        .{ key: 1, name: "Mercury", moons: 0, width: 4879 },
+        .{ key: 2, name: "Venus", moons: 0, width: 12104 },
+        .{ key: 3, name: "Earth", moons: 1, width: 12756 },
+        .{ key: 4, name: "Mars", moons: 2, width: 6792 },
+        .{ key: 5, name: "Neptune", moons: 16, width: 49528 },
+    ]
+    let .Some(by) = sort else { return all }
+    all.sort_by { a, b =>
+        match by.column {
+            1 => std.Ord.cmp(a.moons, b.moons)
+            2 => std.Ord.cmp(a.width, b.width)
+            _ => std.Ord.cmp(a.name, b.name)
+        }
+    }
+    if by.descending { all.reverse() }
+    all
+}
+
+fn tables(s: State) -> swiftui.View<Msg> {
+    let rows: Vec<swiftui.Item<Msg>> = []
+    for p in planets(s.sort) {
+        let starred = s.starred.contains(p.key)
+        rows.push(.{
+            key: p.key,
+            view: .With(.Row([
+                .Text(p.name.clone()),
+                .Text("${p.moons}"),
+                .Text("${p.width} km"),
+                .IconButton(if starred { "star.fill" } else { "star" }, if starred { "Unstar ${p.name}" } else { "Star ${p.name}" }, .Star(p.key)),
+            ]), [.ContextMenu([.Button("Star or unstar", .Star(p.key))])]),
+        })
+    }
+    .Styled(.Column([
+        heading("Click a title to sort, right-click a row"),
+        note(if s.planet is .Some(k) { "Chosen: $k" } else { "None chosen" }),
+        .With(.Table([
+            .{ title: "Planet", width: 160.0 },
+            .{ title: "Moons", width: 60.0, align: .Trailing },
+            .{ title: "Width", align: .Trailing },
+            .{ title: "Starred", width: 60.0, align: .Center },
+        ], move rows), [
+            .SortedBy(s.sort, { move sort => .Sort(sort) }),
+            .Selection(s.planet, { move k => .Planet(k) }),
+        ]),
     ]), [.Padding(16.0)])
 }

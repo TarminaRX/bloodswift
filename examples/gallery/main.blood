@@ -32,6 +32,12 @@ pub struct State {
     // Navigation and tabs
     path: Vec<u64>
     subtab: u64
+    // Charts and tables
+    plot: u64
+    sort: Option<swiftui.Sort>
+    planet: Option<u64>
+    starred: Vec<u64>
+    icon: bool
     // Gestures
     said: str
     x: f64
@@ -91,6 +97,13 @@ pub enum Msg {
     Back(u64)
     Subtab(u64)
 
+    Plot(u64)
+    Sort(swiftui.Sort)
+    Planet(Option<u64>)
+    Star(u64)
+    Icon
+    Window
+
     Said(str)
     Dragged(swiftui.Drag)
     Hover(bool)
@@ -131,6 +144,11 @@ pub fn start() -> State {
         confirm: false
         path: []
         subtab: 0
+        plot: 0
+        sort: .None
+        planet: .None
+        starred: []
+        icon: false
         said: "Nothing yet"
         x: 0.0
         y: 0.0
@@ -231,6 +249,15 @@ pub fn update(mut s: State, move msg: Msg, mut cmds: swiftui.Cmds<Msg>) {
         .Back(depth) => s.path.truncate(depth)
         .Subtab(i) => s.subtab = i
 
+        .Plot(i) => s.plot = i
+        .Sort(sort) => s.sort = .Some(sort)
+        .Planet(key) => s.planet = key
+        .Star(key) => {
+            if s.starred.contains(key) { s.starred = s.starred.filter { k => k != key } } else { s.starred.push(key) }
+        }
+        .Icon => s.icon = !s.icon
+        .Window => cmds.show_window()
+
         .Said(what) => s.said = what
         .Dragged(d) => {
             s.x = s.rest_x + d.dx
@@ -268,6 +295,8 @@ pub fn view(s: State) -> swiftui.View<Msg> {
         .Some(7) => tabs(s)
         .Some(8) => menus(s)
         .Some(9) => gestures(s)
+        .Some(10) => charts(s)
+        .Some(11) => tables(s)
         _ => controls(s)
     }
     let split: swiftui.View<Msg> = .Split(
@@ -282,12 +311,19 @@ pub fn view(s: State) -> swiftui.View<Msg> {
             .{ title: "Tabs", icon: "rectangle.split.3x1" },
             .{ title: "Menus", icon: "filemenu.and.selection" },
             .{ title: "Gestures", icon: "hand.tap" },
+            .{ title: "Charts", icon: "chart.xyaxis.line" },
+            .{ title: "Tables", icon: "tablecells" },
         ],
         s.tab,
         { move t => .Tab(t) },
         move page,
     )
+    // No items, no icon.
+    let icon_menu: Vec<swiftui.View<Msg>> = if !s.icon { [] } else {
+        [.Button("Show window", .Window), .Toggle("Sound", s.sound, .Sound), .Divider, .Button("Hide this icon", .Icon)]
+    }
     .With(move split, [
+        .MenuBar("paintpalette", "Gallery", move icon_menu),
         .OnDarkMode({ dark => .Appearance(dark) }),
         .Commands("Demo", [
             .Styled(.Button("Add Item", .Add), [.Shortcut("cmd+shift+a")]),

@@ -19,7 +19,8 @@ fn Ui.collect<S, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(m
             "send" => ui.sent.push(Sent { url: ui.url_of(r.id), text: r.text.clone() })
             "sendBytes" => ui.sent.push(Sent { url: ui.url_of(r.id), text: r.body.clone() })
             "cancel" => ui.drop_command(r.id)
-            "after" | "run" | "fetch" | "connect" => {
+            "showWindow" => ui.shown += 1
+            "after" | "run" | "fetch" | "connect" | "notify" => {
                 if kind == "fetch" || kind == "connect" {
                     let body: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(r.body), .Standard) ?? []
                     ui.asked.push(Asked {
@@ -283,12 +284,15 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
     let failed: Option<str> = match action {
         .Click(name) => {
             let page = ui.page()
-            match page.usable(name, [Role.Press, Role.Toggle, Role.Tab]) {
+            match page.usable(name, [Role.Press, Role.Toggle, Role.Tab, Role.Sort]) {
                 .Ok(i) => {
                     // A click on the selected tab changes nothing.
                     let tab = page.controls[i].role == .Tab
                     if !(tab && page.controls[i].on) {
-                        ui.event(page.controls[i].id, "", if tab { page.controls[i].tab.to_f64() } else { 0.0 }, update)
+                        let sort: Vec<f64> = if page.controls[i].role == .Sort {
+                            [page.controls[i].tab.to_f64(), if page.controls[i].on { 1.0 } else { 0.0 }]
+                        } else { [] }
+                        ui.event(page.controls[i].id, "", if tab { page.controls[i].tab.to_f64() } else { 0.0 }, update, sort)
                     }
                     // Any button closes its dialog. If the app still shows it, the renderer says it was closed.
                     if !page.controls[i].dialog.is_empty() { ui.close_dialog(page.controls[i].dialog, update) }
@@ -474,6 +478,23 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
                 .None
             } else { .Some("there is no such background job waiting") }
         }
+        .ClickNotification(title) => match ui.notification(title) {
+            .Some(at) if ui.pending[at].due > ui.now => {
+                .Some("the notification \"$title\" isn't up yet: it has ${ui.pending[at].due - ui.now} ms to go")
+            }
+            .Some(at) => {
+                ui.deliver(swiftui.Delivery { id: ui.pending[at].request.id }, [], update)
+                .None
+            }
+            .None => .Some("there is no notification \"$title\"")
+        }
+        .RefuseNotification(title) => match ui.notification(title) {
+            .Some(at) => {
+                ui.deliver(swiftui.Delivery { id: ui.pending[at].request.id, error: "not allowed" }, [], update)
+                .None
+            }
+            .None => .Some("there is no notification \"$title\"")
+        }
         .Hear(url, skip, news) => match ui.heard(url, skip) {
             .Ok(at) => ui.hear(at, news, update)
             .Err(why) => .Some(why)
@@ -481,6 +502,12 @@ fn Ui.attempt<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
     }
     if failed.is_some() { return failed }
     ui.settle_jobs(update)
+}
+
+/// The place in `pending` of the oldest notification with this title.
+priv fn Ui.notification<S, M>(ui: Ui<S, M>, title: str) -> Option<u64> {
+    for i in ui.places("notify") { if ui.pending[i].request.title == title { return .Some(i) } }
+    .None
 }
 
 /// One event for the view `name` can be `role`.
@@ -623,7 +650,7 @@ pub fn Ui.launch_with<S: App<M> + std.Storable + std.Clone, M: swiftui.Message +
     ui.check_keys()
 }
 
-/// Presses a button, a sidebar title or a toggle.
+/// Presses a button, a sidebar title, a toggle or a table's column title.
 pub fn Ui.click<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, name: str) needs { std.test.Asserts } {
     ui.go(.Click(name.clone()))
 }
@@ -727,6 +754,16 @@ pub fn Ui.advance<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std
 /// Finishes the oldest held background job. See [[Ui.hold_jobs]].
 pub fn Ui.finish_job<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>) needs { std.test.Asserts } {
     ui.go(.Finish(0))
+}
+
+/// Clicks the notification with this title, the oldest if several have it.
+pub fn Ui.click_notification<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, title: str) needs { std.test.Asserts } {
+    ui.go(.ClickNotification(title.clone()))
+}
+
+/// The system won't show the notification with this title, as when the user doesn't allow any.
+pub fn Ui.refuse_notification<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portable + std.Storable + std.Clone>(mut ui: Ui<S, M>, title: str) needs { std.test.Asserts } {
+    ui.go(.RefuseNotification(title.clone()))
 }
 
 /// Does each of `actions` in turn, as a failure from [[fuzz]] or [[prove]] lists them.

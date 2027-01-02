@@ -58,8 +58,10 @@ pub fn derive_message(s: std.meta.Schema) -> std.meta.DerivePlan {
         let b = std.meta.builder(s)
         let response = std.meta.declared_use(s, "swiftui.Response")?
         let event = std.meta.declared_use(s, "swiftui.SocketEvent")?
+        let notice = std.meta.declared_use(s, "swiftui.NotificationEvent")?
         let receive = swap(mut b, s, response)?
         let socket = swap(mut b, s, event)?
+        let notified = swap(mut b, s, notice)?
         // `@swiftui.Message(perform: f)` names the app's own slow work.
         let msg = std.meta.param(mut b, 0)
         let perform = match std.meta.attr_fn(std.meta.def_attrs(s, s.target), "perform")? {
@@ -70,6 +72,7 @@ pub fn derive_message(s: std.meta.Schema) -> std.meta.DerivePlan {
             std.meta.ImplFn { name: "perform", overflow: .Default, body: perform },
             std.meta.ImplFn { name: "receive", overflow: .Default, body: receive },
             std.meta.ImplFn { name: "socket", overflow: .Default, body: socket },
+            std.meta.ImplFn { name: "notified", overflow: .Default, body: notified },
         ])
     } catch {
         std.meta.Refused { field, reason } => .Refuse { field, reason }

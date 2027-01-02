@@ -39,6 +39,14 @@ pub enum View<M> {
     /// Only the rows in sight are made. With `.OnDelete`, `.OnMove`, `.Selection`, `.OnRefresh` or a
     /// row's `.Swipe` it becomes a native list, which is dearer past a few thousand rows.
     List(Vec<Item<M>>)
+    /// Rows under titled columns. Each item's view is a `.Row` of its cells, one for each column; of what
+    /// `.With` can add to that row, only `.ContextMenu` counts. `.Selection`, `.SortedBy` and `.WhenEmpty`
+    /// go on the table. It takes the room it is given, so inside `.Scroll` or `.Form` give it a `.Height`.
+    /// An iPhone is too narrow for columns: there a row is its first cell, with the others under it by title.
+    Table(Vec<TableColumn>, Vec<Item<M>>)
+    /// How to draw it, what runs along the bottom, and the values. Two series or more get a legend, and a
+    /// colour each. One alone takes the accent colour, or that of `.Foreground`.
+    Chart(Plot, Axis, Vec<Series>)
     Scroll(View<M>)
     /// Grouped settings-style rows, usually of sections. It scrolls by itself.
     Form(Vec<View<M>>)
@@ -58,11 +66,30 @@ pub enum View<M> {
     Styled(View<M>, Vec<Style>)
 }
 
-/// A list's row. No other row of the list may have its `key`.
+/// A list's or table's row. No other row of it may have its `key`.
 pub struct Item<M> { key: u64, view: View<M> }
 
 /// A sidebar row or tab. An empty `icon` shows the title alone.
 pub struct Tab { title: str, icon: str = "" }
+
+/// A `width` of 0 shares out what the others leave. The user can drag it wider.
+pub struct TableColumn { title: str, width: f64 = 0.0, align: Align = .Leading }
+
+/// Bars and areas of several series are stacked.
+@derive(Copy)
+pub enum Plot { Bar, Line, Area, Dot }
+
+/// What is along the bottom of a chart: one for each value of a series.
+pub enum Axis {
+    Labels(Vec<str>)
+    Numbers(Vec<f64>)
+    /// In seconds since 1970, written as dates and times.
+    Times(Vec<i64>)
+}
+
+/// A chart's values for one thing. The `name` is what the legend calls it, and tells it from the others.
+@derive(std.Json, Eq)
+pub struct Series { name: str = "", values: Vec<f64> }
 
 /// The values a slider or stepper can take. A `step` of 0 is smooth for a slider and 1 for a stepper.
 @derive(Copy)
@@ -110,13 +137,14 @@ fn find<M: std.Storable + std.Clone>(v: View<M>, ev: Event, mut next: u64) -> Op
         .Divider => .None
         .Row(kids) => first<M>(kids, ev, mut next)
         .Column(kids) => first<M>(kids, ev, mut next)
-        .List(items) => {
+        .List(items) | .Table(_, items) => {
             let found: Option<M> = .None
             for item in items {
                 if found.is_none() { found = find<M>(item.view, ev, mut next) }
             }
             found
         }
+        .Chart(_, _, _) => .None
         .Scroll(inner) => find<M>(inner, ev, mut next)
         .Form(kids) => first<M>(kids, ev, mut next)
         .Section(_, kids) => first<M>(kids, ev, mut next)

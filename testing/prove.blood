@@ -165,7 +165,7 @@ priv fn revive<S: std.Storable + std.Clone, M: std.Portable + std.Storable + std
 ) -> Ui<S, M> {
     Ui {
         state: seed.state.clone(), before: seed.before.clone(), update: .None, cmds: seed.cmds.clone(), now: 0,
-        pending: seed.pending.clone(), asked: [], sent: [], held: true, work,
+        pending: seed.pending.clone(), asked: [], sent: [], shown: 0, held: true, work,
     }
 }
 
@@ -182,8 +182,12 @@ fn Ui.take<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Portab
 priv fn Ui.forget<S, M>(mut ui: Ui<S, M>) {
     ui.asked.clear()
     ui.sent.clear()
+    ui.shown = 0
     ui.now = 0
-    for i in 0..ui.pending.len() { ui.pending[i].due = ui.pending[i].request.ms }
+    // A notification may be up by now, as any timer may be the next to go off.
+    for i in 0..ui.pending.len() {
+        ui.pending[i].due = if ui.pending[i].request.kind == "notify" { 0 } else { ui.pending[i].request.ms }
+    }
 }
 
 /// [[Ui.prove]] without failing the test.

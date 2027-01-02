@@ -6,7 +6,7 @@ namespace swiftui
 @derive(std.Json, Eq)
 pub struct Node {
     id: u64
-    /// Set on the children of a list; Swift uses `id` otherwise.
+    /// Set on the children of a list or table; Swift uses `id` otherwise.
     @std.Json(omit_empty)
     key: Option<u64> = .None
     kind: str
@@ -21,15 +21,19 @@ pub struct Node {
     on: Option<bool> = .None
     @std.Json(omit_empty)
     value: Option<f64> = .None
-    /// Min, max and step of a slider or stepper.
+    /// Min, max and step of a slider or stepper. For each of a table's columns, its width, then 0, 1 or 2
+    /// for leading, centred or trailing. Where a chart's values are, if not by label.
     @std.Json(omit_empty)
     args: Vec<f64> = []
-    /// A picker's choices or a sidebar's titles.
+    /// A picker's choices, or the titles of a sidebar or of a table's columns, or a chart's labels.
     @std.Json(omit_empty)
     options: Vec<str> = []
     /// A sidebar's symbols, one per title.
     @std.Json(omit_empty)
     icons: Vec<str> = []
+    /// What a chart draws.
+    @std.Json(omit_empty)
+    series: Vec<Series> = []
     @std.Json(omit_empty)
     mods: Vec<Mod> = []
     @std.Json(omit_empty)
@@ -82,6 +86,49 @@ priv fn tabbed(id: u64, move kind: str, tabs: Vec<Tab>) -> Node {
     n
 }
 
+priv fn table(id: u64, columns: Vec<TableColumn>) -> Node {
+    let n = node(id, move "table")
+    for c in columns {
+        n.options.push(c.title.clone())
+        n.args.push(finite(c.width))
+        n.args.push(match c.align {
+            .Center => 1.0
+            .Trailing => 2.0
+            _ => 0.0
+        })
+    }
+    n
+}
+
+priv fn chart(id: u64, plot: Plot, axis: Axis, series: Vec<Series>) -> Node {
+    let n = labelled(id, move "chart", match plot {
+        .Bar => "bar"
+        .Line => "line"
+        .Area => "area"
+        .Dot => "dot"
+    })
+    match axis {
+        .Labels(labels) => {
+            n.prompt = "labels"
+            n.options = labels.clone()
+        }
+        .Numbers(xs) => {
+            n.prompt = "numbers"
+            for x in xs { n.args.push(finite(x)) }
+        }
+        .Times(times) => {
+            n.prompt = "times"
+            for t in times { n.args.push(t.to_f64()) }
+        }
+    }
+    for s in series {
+        let values: Vec<f64> = []
+        for v in s.values { values.push(finite(v)) }
+        n.series.push(Series { name: s.name.clone(), values })
+    }
+    n
+}
+
 /// Numbers and flattens `v` for Swift. Call with `next` at 0. [[message]] repeats this walk.
 pub fn to_node<M>(v: View<M>, mut next: u64) -> Node {
     // Styles and extras ride on the view they wrap, so neither changes its place in the tree.
@@ -109,7 +156,7 @@ fn add_kids<M>(v: View<M>, mut next: u64, mut out: Vec<Node>) {
         .Column(kids) => add_all<M>(kids, mut next, mut out)
         .Form(kids) => add_all<M>(kids, mut next, mut out)
         .Section(_, kids) => add_all<M>(kids, mut next, mut out)
-        .List(items) => for item in items {
+        .List(items) | .Table(_, items) => for item in items {
             let child = to_node<M>(item.view, mut next)
             child.key = .Some(item.key)
             out.push(move child)
@@ -208,6 +255,8 @@ fn own<M>(v: View<M>, id: u64) -> Node {
         .Row(_) => node(id, move "row")
         .Column(_) => node(id, move "column")
         .List(_) => node(id, move "list")
+        .Table(columns, _) => table(id, columns)
+        .Chart(plot, axis, series) => chart(id, plot, axis, series)
         .Scroll(_) => node(id, move "scroll")
         .Form(_) => node(id, move "form")
         .Section(title, _) => labelled(id, move "section", title)

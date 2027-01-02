@@ -29,7 +29,7 @@ priv struct Spec { kind: u64, key: u64, label: u64, style: u64, kids: Vec<Spec> 
 
 /// Keys are drawn from few enough that lists often hold the same one twice.
 priv fn any_spec(mut t: std.Tape, depth: u64) -> Spec {
-    let kind = t.pick(if depth == 0 { 5 } else { 17 })
+    let kind = t.pick(if depth == 0 { 5 } else { 19 })
     let s = Spec { kind, key: t.pick(12), label: t.pick(3), style: t.pick(6), kids: [] }
     if kind >= 5 {
         for _ in 0..t.pick(5) { s.kids.push(any_spec(mut t, depth - 1)) }
@@ -59,11 +59,12 @@ priv fn render(s: Spec) -> View<Did> {
         4 => .Spacer
         5 => .Row(all(s.kids))
         6 => .Column(all(s.kids))
-        7 => {
+        7 | 16 => {
             let items: Vec<Item<Did>> = []
             for i in 0..s.kids.len() { items.push(Item { key: s.kids[i].key, view: render(s.kids[i]) }) }
-            .List(move items)
+            if s.kind == 7 { .List(move items) } else { .Table([.{ title: text }, .{ title: "", width: s.label.to_f64() }], move items) }
         }
+        17 => .Chart(.Line, .Numbers([1.5]), [.{ name: text, values: [s.label.to_f64()] }])
         8 => .Section(text, all(s.kids))
         9 => {
             let tabs: Vec<Tab> = []
@@ -98,7 +99,7 @@ priv fn change(mut t: std.Tape, mut s: Spec, depth: u64) {
         0 => s.label = t.pick(3)
         1 => s.style = t.pick(6)
         2 => s.key = t.pick(12)
-        3 => s.kind = t.pick(17)
+        3 => s.kind = t.pick(19)
         4 => s.kids.insert(t.pick(n + 1), any_spec(mut t, 2)) catch { std.NotFound { .. } => () }
         5 => if n > 0 {
             let gone = t.pick(n)

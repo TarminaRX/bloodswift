@@ -18,6 +18,7 @@ pub extern service Sys {
     @objc_class("NSScreen") priv fn screen_class() -> objc.ObjcClass
     @objc_class("NSURL") priv fn url_class() -> objc.ObjcClass
     @objc_class("NSWorkspace") priv fn workspace_class() -> objc.ObjcClass
+    @objc_class("SMAppService") priv fn service_class() -> objc.ObjcClass
     @objc_class("UTType") priv fn type_class() -> objc.ObjcClass
 
     @objc("array") priv fn array(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
@@ -102,6 +103,11 @@ pub extern service Sys {
     @objc("path") priv fn path(url: objc.Id<objc.AnyObj>) -> Option<objc.Id<objc.NsString>>
     @objc("defaultManager") priv fn file_manager(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
     @objc("fileExistsAtPath:") priv fn exists(files: objc.Id<objc.AnyObj>, path: objc.Id<objc.NsString>) -> bool
+
+    @objc("mainAppService") priv fn main_service(c: objc.ObjcClass) -> objc.Id<objc.AnyObj>
+    @objc("status") priv fn service_status(service: objc.Id<objc.AnyObj>) -> i64
+    @objc("registerAndReturnError:") priv fn register(service: objc.Id<objc.AnyObj>, error: Option<std.ffi.Ptr<u8>>) -> bool
+    @objc("unregisterAndReturnError:") priv fn unregister(service: objc.Id<objc.AnyObj>, error: Option<std.ffi.Ptr<u8>>) -> bool
 }
 
 /// The C calls behind this package, kept apart from [[Sys]] so a stand-in needs no Objective-C.
@@ -112,7 +118,7 @@ pub extern service Libc {
 
 /// Every service here, doing the real thing: `provide { swiftui.Live, foundation.Live, appkit.Live }`.
 /// A program without `swiftui.Live` adds `foundation.ObjC`.
-pub bundle Live = { Sys, Libc, Dialogs.Live, Clipboard.Live, Workspace.Live, Screens.Live, Appearance.Live, Dock.Live }
+pub bundle Live = { Sys, Libc, Dialogs.Live, Clipboard.Live, Workspace.Live, Screens.Live, Appearance.Live, Dock.Live, LoginItem.Live }
 
 priv fn warn(line: str) needs { Libc } {
     let text = "appkit: $line\n"

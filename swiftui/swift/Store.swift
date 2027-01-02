@@ -95,7 +95,7 @@ extension Node {
 }
 
 extension Node {
-    /// Without what may differ between two trees that show the same: only a list's children have keys of
+    /// Without what may differ between two trees that show the same: only a list's or table's children have keys of
     /// their own, and the others' stand for the id they arrived with.
     var plain: Node {
         var node = self
@@ -104,7 +104,7 @@ extension Node {
         node.size = 1
         node.children = children.map {
             var child = $0.plain
-            if kind != "list" { child.key = 0 }
+            if !isKeyed { child.key = 0 }
             return child
         }
         node.extras = extras.map {
@@ -254,7 +254,7 @@ final class Store {
     private func numbered(_ node: Node, _ path: [Step]) -> Bool {
         root.at(path[...])?.id == node.id
             && node.children.enumerated().allSatisfy { i, child in
-                numbered(child, path + [.child(node.kind == "list" ? child.key : UInt64(i))])
+                numbered(child, path + [.child(node.isKeyed ? child.key : UInt64(i))])
             }
             && node.extras.enumerated().allSatisfy { i, extra in numbered(extra, path + [.extra(i)]) }
     }

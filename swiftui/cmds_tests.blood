@@ -27,6 +27,14 @@ impl Message for Probe {
     }
 
     fn socket(move msg: Probe, move _event: SocketEvent) -> Probe { msg }
+
+    fn notified(move msg: Probe, move event: NotificationEvent) -> Probe {
+        match move event {
+            .Clicked => .Ring
+            .Failed(why) => .Failed(why)
+            .Pending => msg
+        }
+    }
 }
 
 priv fn done(id: u64) -> Delivery { Delivery { id, job: 0, status: 0, headers: [], error: "" } }
@@ -120,6 +128,28 @@ test "a request carries everything Swift needs, and nothing empty" {
     let _ = c.after(7, .Ring)
     let json = std.json.encode<Vec<Request>>(c.take_requests())
     assert json == r#"[{"id":1,"kind":"fetch","ms":5,"job":0,"url":"https://a.b/","method":"POST","headers":[{"name":"X-A","value":"1"}],"body":"AP8="},{"id":2,"kind":"after","ms":7,"job":0}]"#
+}
+
+test "a notification brings one message, and a cancelled one is taken back" {
+    let c = Cmds.new<Probe>()
+    let id = c.notify(Notification { title: "Tea", body: "It's ready", after_ms: 5 }, .Page)
+    assert std.json.encode<Vec<Request>>(c.take_requests()) == r#"[{"id":1,"kind":"notify","ms":5,"job":0,"title":"Tea","text":"It's ready"}]"#
+    assert c.deliver(done(id), []) is .Some(.Ring)
+    assert c.deliver(done(id), []).is_none()
+
+    let id = c.notify(Notification { title: "Tea" }, .Page)
+    assert c.deliver(Delivery { id, error: "not allowed" }, []) is .Some(.Failed("not allowed"))
+
+    let id = c.notify(Notification { title: "Tea" }, .Page)
+    let _ = c.take_requests()
+    c.cancel(id)
+    assert c.take_requests()[0].kind == "cancel" && c.deliver(done(id), []).is_none()
+}
+
+test "showing the window waits for nothing" {
+    let c = Cmds.new<Probe>()
+    c.show_window()
+    assert c.take_requests()[0].kind == "showWindow" && c.waiting.is_empty()
 }
 
 test "a reply finds headers in any case and reads as text" {

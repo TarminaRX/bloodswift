@@ -151,7 +151,7 @@ struct Reader {
         var id: UInt64 = 0, key: UInt64?, on = false, value = -1.0
         var (kind, text, prompt, icon) = ("", "", "", "")
         var (children, args, mods) = ([Node](), [Double](), [Mod]())
-        var (options, icons, extras) = ([String](), [String](), [Node]())
+        var (options, icons, extras, series) = ([String](), [String](), [Node](), [Series]())
         try object { (r: inout Reader, name: String) throws(Bad) in
             switch name {
             case "id": id = try r.whole()
@@ -166,13 +166,26 @@ struct Reader {
             case "args": args = try r.list { (r: inout Reader) throws(Bad) in try r.number() }
             case "options": options = try r.list { (r: inout Reader) throws(Bad) in try r.string() }
             case "icons": icons = try r.list { (r: inout Reader) throws(Bad) in try r.string() }
+            case "series": series = try r.list { (r: inout Reader) throws(Bad) in try r.series() }
             case "mods": mods = try r.list { (r: inout Reader) throws(Bad) in try r.mod() }
             case "extras": extras = try r.list { (r: inout Reader) throws(Bad) in try r.node() }
             default: throw Bad()
             }
         }
         return Node(id: id, key: key ?? id, kind: kind, text: text, prompt: prompt, on: on, value: value,
-                    children: children, icon: icon, args: args, options: options, icons: icons, mods: mods, extras: extras)
+                    children: children, icon: icon, args: args, options: options, icons: icons, series: series, mods: mods, extras: extras)
+    }
+
+    private mutating func series() throws(Bad) -> Series {
+        var (name, values) = ("", [Double]())
+        try object { (r: inout Reader, field: String) throws(Bad) in
+            switch field {
+            case "name": name = try r.string()
+            case "values": values = try r.list { (r: inout Reader) throws(Bad) in try r.number() }
+            default: throw Bad()
+            }
+        }
+        return Series(name: name, values: values)
     }
 
     private mutating func mod() throws(Bad) -> Mod {

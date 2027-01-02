@@ -127,7 +127,7 @@ extension Mod {
         }
     }
 
-    private var color: Color {
+    var color: Color {
         switch text {
         case "primary": .primary
         case "secondary": .secondary

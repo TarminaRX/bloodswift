@@ -39,7 +39,7 @@ extension NodeView {
         case "onSubmit": AnyView(view.onSubmit { store.fire(here, "onSubmit") })
         case "focused": AnyView(view.modifier(Focus(wanted: extra.on, store: store, path: here)))
         case "onDarkMode": AnyView(view.modifier(Scheme(store: store, path: here)))
-        // "commands" is read by the menu bar, and the rest by the list itself.
+        // "commands" and "menuBar" are read by the menu bar, and the rest by the list or table itself.
         default: view
         }
     }
@@ -122,7 +122,7 @@ struct Presented: ViewModifier {
         Subtree(store: store, path: path + [.child(0)]) { view in
             #if os(macOS)
             // A form or list has no size of its own.
-            let scrolls = view.node.isContainer || ["form", "list", "scroll"].contains(view.node.kind)
+            let scrolls = view.node.isContainer || ["form", "list", "table", "scroll"].contains(view.node.kind)
             view.padding(view.node.pageInset)
                 .frame(
                     minWidth: node.kind == "sheet" || scrolls ? 340 : nil, minHeight: scrolls ? 320 : nil)
@@ -195,6 +195,11 @@ private struct Scheme: ViewModifier {
             DispatchQueue.main.async { store.fire(path, "onDarkMode", value: dark ? 1 : 0) }
         }
     }
+}
+
+extension Node {
+    /// The icon this root view wants in the Mac's menu bar, if it has something to open.
+    var menuBar: (Int, Node)? { extra("menuBar").flatMap { $0.1.children.isEmpty ? nil : $0 } }
 }
 
 /// The menus the app adds to the Mac's menu bar. They come from the root view's `.Commands`.

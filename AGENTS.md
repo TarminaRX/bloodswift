@@ -38,7 +38,7 @@ the code. Doc comments say what a caller can't guess.
 | `swiftui/cmds.blood`, `sse.blood`, `derive.blood` | Commands, replies, `@derive(swiftui.Message)` |
 | `swiftui/view.blood`, `extra.blood`, `node.blood`, `style.blood` | The view tree, what `.With` adds, its JSON, styles |
 | `swiftui/diff.blood` | What to send Swift: the changes since the last tree |
-| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `Wire` (reads Blood's JSON), `NodeView`, `Extras` (what `.With` adds), `Containers` (lists, stacks, tabs), `Style`, `Commands`, `Http`, `Socket` |
+| `swiftui/swift/` | The renderer: `App` (entry points), `Store` (turns, patches), `Wire` (reads Blood's JSON), `NodeView`, `Extras` (what `.With` adds), `Containers` (lists, stacks, tabs), `Table`, `Chart`, `Style`, `Commands`, `Notifications`, `Http`, `Socket` |
 | `testing/` | The test kit, `swiftui.testing`. `screen.blood` alone knows node kinds; teach it new controls |
 | `foundation/`, `security/`, `appkit/` | Apple's frameworks |
 | `examples/` | One app per subject. Each is also a test of how easy the library is |
@@ -88,6 +88,8 @@ ios/build.sh --unsigned todo                # the iPhone build, without a phone
   a pointer, and reads garbage.
 - A block can't capture a value whose type has parameters: capture its number.
 - zsh doesn't split `$list`; pass folders as an array.
+- macOS refuses notifications from an app in the temporary folder, and asking for the notification centre
+  without a bundle aborts. `examples/tea` gets a bundle from its `build.sh` for that.
 - A Mac app takes a bare argument for a file to open, and then shows no window.
 - SwiftUI skips a view that is `Equatable` and unchanged. `.equatable()` on top breaks `Spacer` inside.
 

@@ -48,6 +48,7 @@ pub struct Ui<S, M> {
     priv pending: Vec<Pending<M>>
     priv asked: Vec<Asked>
     priv sent: Vec<Sent>
+    priv shown: u64
     priv held: bool
     priv work: Option<fn(move M) -> M>
 }
@@ -77,7 +78,7 @@ pub fn hosted<S: App<M> + std.Storable + std.Clone, M: swiftui.Message + std.Por
 ) -> Ui<S, M> {
     let before = start.clone()
     Ui {
-        state: start, before, update: .None, cmds: swiftui.Cmds.new<M>(), now: 0, pending: [], asked: [], sent: [],
+        state: start, before, update: .None, cmds: swiftui.Cmds.new<M>(), now: 0, pending: [], asked: [], sent: [], shown: 0,
         held: false, work: .None,
     }
 }
@@ -116,10 +117,10 @@ pub fn Ui.mentions<S: App<M> + std.Storable, M: swiftui.Message + std.Portable +
     ui.page().says(part, true)
 }
 
-priv fn every_role() -> [Role; 18] {
+priv fn every_role() -> [Role; 19] {
     [
         Role.Press, Role.Toggle, Role.Field, Role.Slider, Role.Stepper, Role.Picker, Role.Tab, Role.Progress, Role.Image,
-        Role.Submit, Role.Focus, Role.DoubleClick, Role.Hold, Role.Drag, Role.Hover, Role.Delete, Role.Select, Role.Move,
+        Role.Sort, Role.Submit, Role.Focus, Role.DoubleClick, Role.Hold, Role.Drag, Role.Hover, Role.Delete, Role.Select, Role.Move,
     ]
 }
 
@@ -259,6 +260,20 @@ pub fn Ui.waiting<S, M>(ui: Ui<S, M>) -> Vec<str> {
     out
 }
 
+/// The notifications on screen or still to come, oldest first. `after_ms` is how long until it shows.
+pub fn Ui.notifications<S, M>(ui: Ui<S, M>) -> Vec<swiftui.Notification> {
+    let out: Vec<swiftui.Notification> = []
+    for p in ui.pending {
+        if p.request.kind != "notify" { continue }
+        let after_ms = if p.due > ui.now { p.due - ui.now } else { 0 }
+        out.push(swiftui.Notification { title: p.request.title.clone(), body: p.request.text.clone(), after_ms })
+    }
+    out
+}
+
+/// How many times the app has brought its window forward, with [[swiftui.Cmds.show_window]].
+pub fn Ui.window_shown<S, M>(ui: Ui<S, M>) -> u64 { ui.shown }
+
 /// The milliseconds each waiting timer has left, in the order they were set.
 pub fn Ui.timers<S, M>(ui: Ui<S, M>) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -302,6 +317,7 @@ fn Ui.scene<S: App<M> + std.Storable, M: swiftui.Message + std.Portable + std.St
         let r = p.request.kind.clone()
         match r {
             "after" => waits.push("a timer, ${if p.due > ui.now { p.due - ui.now } else { 0 }} ms from now")
+            "notify" => waits.push("the notification \"${p.request.title}\" to be clicked")
             "fetch" => waits.push("${p.request.method} ${p.request.url}")
             "connect" => waits.push("a socket to ${p.request.url}, ${if p.open { "open" } else if p.lost { "lost" } else { "not yet open" }}")
             _ => waits.push("a background job")

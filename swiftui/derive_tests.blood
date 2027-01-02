@@ -7,6 +7,7 @@ priv enum Derived {
     Page(str, Response)
     Named { response: Response, at: u64 }
     Chat(SocketEvent)
+    Told(u64, NotificationEvent)
     Work(u64)
 }
 
@@ -18,5 +19,7 @@ test "a derived message takes its own reply and keeps the rest" {
     assert Message.receive<Derived>(.Plain, .Failed("x")) == .Plain
     assert Message.receive<Derived>(.Chat(.Pending), .Failed("x")) == .Chat(.Pending)
     assert Message.socket<Derived>(.Chat(.Pending), .Opened) == .Chat(.Opened)
+    assert Message.notified<Derived>(.Told(3, .Pending), .Clicked) == .Told(3, .Clicked)
+    assert Message.notified<Derived>(.Chat(.Pending), .Clicked) == .Chat(.Pending)
     assert Message.perform<Derived>(.Work(4)) == .Work(8)
 }

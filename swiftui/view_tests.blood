@@ -17,6 +17,7 @@ priv enum Sent {
     Moved(str, u64, u64)
     Searched(str, str)
     Selected(str, Option<u64>)
+    Sorted(str, Sort)
     Dragged(str, str)
     Hovered(str, bool)
     Focus(str, bool)
@@ -43,6 +44,8 @@ priv fn searched0(move t: str) -> Sent { .Searched("0", t) }
 priv fn searched1(move t: str) -> Sent { .Searched("1", t) }
 priv fn selected0(move k: Option<u64>) -> Sent { .Selected("0", k) }
 priv fn selected1(move k: Option<u64>) -> Sent { .Selected("1", k) }
+priv fn sorted0(move s: Sort) -> Sent { .Sorted("0", s) }
+priv fn sorted1(move s: Sort) -> Sent { .Sorted("1", s) }
 priv fn drag_text(d: Drag) -> str { "${d.x} ${d.y} ${d.dx} ${d.dy} ${d.ended}" }
 priv fn dragged0(move d: Drag) -> Sent { .Dragged("0", drag_text(d)) }
 priv fn dragged1(move d: Drag) -> Sent { .Dragged("1", drag_text(d)) }
@@ -83,7 +86,7 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
     let out: Vec<Extra<Sent>> = [.Title(tag.clone())]
     for _ in 0..pick(mut seed, 4) {
         let shown = pick(mut seed, 3) != 0
-        out.push(match pick(mut seed, 22) {
+        out.push(match pick(mut seed, 24) {
             0 => .Sheet(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("sheet", tag.clone()))
             1 => .Popover(if shown { .Some(random(mut seed, depth, mut serial)) } else { .None }, .Held("popover", tag.clone()))
             2 => .Alert(if shown { .Some(dialog(mut seed, depth, mut serial, "alert", tag)) } else { .None })
@@ -104,6 +107,8 @@ priv fn extras(mut seed: u64, depth: u64, mut serial: u64, k: u64) -> Vec<Extra<
             17 => .OnDrag(if k == 0 { dragged0 } else { dragged1 })
             18 => .OnHover(if k == 0 { hovered0 } else { hovered1 })
             19 => .OnSubmit(.Held("onSubmit", tag.clone()))
+            21 => .MenuBar("star", "$serial", kids(mut seed, depth, mut serial))
+            22 => .SortedBy(if shown { .Some(Sort { column: serial }) } else { .None }, if k == 0 { sorted0 } else { sorted1 })
             20 => .OnDarkMode(if k == 0 { hovered0 } else { hovered1 })
             _ => .Focused(shown, if k == 0 { focus0 } else { focus1 })
         })
@@ -120,7 +125,7 @@ priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
     serial += 1
     let k = pick(mut seed, 2)
     // Only leaves once the tree is deep enough.
-    let kind = pick(mut seed, if depth == 0 { 18 } else { 33 })
+    let kind = pick(mut seed, if depth == 0 { 18 } else { 35 })
     let below = if depth == 0 { 0 } else { depth - 1 }
     match kind {
         0 => .Text("$serial")
@@ -162,14 +167,15 @@ priv fn random(mut seed: u64, depth: u64, mut serial: u64) -> View<Sent> {
             let inner = random(mut seed, below, mut serial)
             .With(move inner, extras(mut seed, below, mut serial, k))
         }
+        33 => .Chart(.Line, .Labels(["a", "b"]), [.{ name: "$serial", values: [1.0, 2.0] }])
         18 => .Row(kids(mut seed, below, mut serial))
         19 => .Column(kids(mut seed, below, mut serial))
-        20 => {
+        20 | 34 => {
             let items: Vec<Item<Sent>> = []
             for view in move kids(mut seed, below, mut serial) {
                 items.push(Item { key: items.len(), view })
             }
-            .List(move items)
+            if kind == 20 { .List(move items) } else { .Table([.{ title: "$serial" }], move items) }
         }
         21 => .Scroll(random(mut seed, below, mut serial))
         22 => .Form(kids(mut seed, below, mut serial))
@@ -234,6 +240,7 @@ priv fn expected(n: Node, tag: str, ev: Event) -> Option<Sent> {
     if n.kind == "onMove" { return if ev.args.len() == 2 { .Some(.Moved(which.clone(), 1, 2)) } else { .None } }
     if n.kind == "search" { return .Some(.Searched(which.clone(), ev.text.clone())) }
     if n.kind == "selection" { return .Some(.Selected(which.clone(), key)) }
+    if n.kind == "sortedBy" { return if ev.args.len() == 2 { .Some(.Sorted(which.clone(), Sort { column: 1, descending: true })) } else { .None } }
     if n.kind == "onDrag" { return if ev.args.len() == 4 { .Some(.Dragged(which.clone(), drag_text(Drag { x: 1.0, y: 2.0, dx: 3.0, dy: 4.0, ended: on }))) } else { .None } }
     if n.kind == "onHover" || n.kind == "onDarkMode" { return .Some(.Hovered(which.clone(), on)) }
     if n.kind == "focused" { return .Some(.Focus(which.clone(), on)) }
@@ -306,7 +313,7 @@ test "every node of a random tree gets its own control's message" {
     }
     // The generator must not have degenerated into bare labels, and every kind that sends was tried.
     assert controls > 1000
-    assert kinds.len() == 29
+    assert kinds.len() == 30
 }
 
 test "styles ride on their view, in order, without taking a number" {
@@ -333,10 +340,25 @@ test "a number that isn't one doesn't reach Swift" {
     let zero = 0.0f64
     let nan = zero / zero
     let inf = 1.0 / zero
-    let v: View<Sent> = .Styled(.Column([.Progress(.Some(nan)), .Slider(inf, .{ min: 0.0, max: nan }, slid0)]), [.Width(inf)])
+    let v: View<Sent> = .Styled(.Column([.Progress(.Some(nan)), .Slider(inf, .{ min: 0.0, max: nan }, slid0), .Chart(.Dot, .Numbers([nan, inf]), [.{ values: [inf, nan] }]), .Table([.{ title: "", width: inf }], [])]), [.Width(inf)])
     let at: u64 = 0
     let json = std.json.encode<Node>(to_node<Sent>(v, mut at))
     assert !json.contains("null") && !json.contains("NaN") && !json.contains("inf")
+}
+
+test "a table's columns and a chart's values reach Swift" {
+    let at: u64 = 0
+    let v: View<Sent> = .Column([
+        .Table([.{ title: "Name" }, .{ title: "Size", width: 80.0, align: .Trailing }], [Item { key: 7, view: .Row([.Text("a"), .Text("1")]) }]),
+        .Chart(.Bar, .Labels(["Mon"]), [.{ name: "Tea", values: [3.0] }]),
+        .Chart(.Line, .Times([86400]), [.{ values: [1.0] }]),
+    ])
+    let n = to_node<Sent>(v, mut at)
+    let t = n.children[0]
+    assert t.options == ["Name", "Size"] && t.args == [0.0f64, 0.0, 80.0, 2.0] && t.children[0].key == .Some(7)
+    let bars = n.children[1]
+    assert bars.text == "bar" && bars.options == ["Mon"] && bars.series == [Series { name: "Tea", values: [3.0] }]
+    assert n.children[2].prompt == "times" && n.children[2].args == [86400.0f64]
 }
 
 test "extras ride on their view too, numbered after what is in it" {
